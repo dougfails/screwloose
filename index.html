@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Screw Loose">
+<meta name="theme-color" content="#1d2433">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<title>Screw Loose</title>
+<style>
+:root{--bg1:#2a3550;--bg2:#121826;--panel:rgba(255,255,255,.07);--text:#eef1f7;--muted:#9aa4b8;--accent:#ffc53d}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%}
+body{background:radial-gradient(120% 80% at 50% 0%,var(--bg1),var(--bg2));color:var(--text);
+  font-family:ui-rounded,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+  -webkit-user-select:none;user-select:none;-webkit-touch-callout:none;touch-action:manipulation;overflow:hidden}
+main{height:100vh;height:100dvh;max-width:480px;margin:0 auto;display:flex;flex-direction:column;justify-content:center;gap:18px;
+  padding:calc(env(safe-area-inset-top) + 16px) 20px calc(env(safe-area-inset-bottom) + 16px)}
+h1{margin:0;text-align:center;font-size:40px;font-weight:900;letter-spacing:.5px}
+.sub{text-align:center;color:var(--muted);margin:-10px 0 10px;font-size:15px}
+.logo{display:flex;justify-content:center;gap:10px;margin-bottom:4px}
+.screw{position:relative;width:34px;height:34px;border-radius:50%;
+  background:radial-gradient(circle at 34% 28%,rgba(255,255,255,.6),rgba(255,255,255,0) 42%),var(--c);
+  box-shadow:inset 0 -3px 0 rgba(0,0,0,.28),inset 0 0 0 1px rgba(0,0,0,.15),0 2px 3px rgba(0,0,0,.45)}
+.screw::before,.screw::after{content:"";position:absolute;left:50%;top:50%;width:52%;height:12%;background:rgba(0,0,0,.38);border-radius:2px;transform:translate(-50%,-50%) rotate(45deg)}
+.screw::after{transform:translate(-50%,-50%) rotate(-45deg)}
+.game{display:flex;align-items:center;gap:16px;padding:20px;border-radius:22px;text-decoration:none;color:var(--text);
+  background:var(--panel);box-shadow:inset 0 0 0 1px rgba(255,255,255,.06),0 8px 24px rgba(0,0,0,.25)}
+.game:active{transform:scale(.97)}
+.game .ic{flex:none;width:64px;height:64px;border-radius:18px;display:grid;place-items:center;font-size:34px}
+.game h2{margin:0 0 4px;font-size:21px}
+.game p{margin:0;color:var(--muted);font-size:14px;line-height:1.35}
+.game .prog{margin-top:6px;color:var(--accent);font-weight:700;font-size:13px}
+.g3d .ic{background:linear-gradient(135deg,#ffc53d,#f76b15)}
+.g2d .ic{background:linear-gradient(135deg,#3e63dd,#8e4ec6)}
+.foot{text-align:center;color:var(--muted);font-size:12px;margin-top:8px}
+</style>
+</head>
+<body>
+<main>
+  <div class="logo"><div class="screw" style="--c:#e5484d"></div><div class="screw" style="--c:#ffc53d"></div><div class="screw" style="--c:#46a758"></div><div class="screw" style="--c:#3e63dd"></div></div>
+  <h1>Screw Loose</h1>
+  <div class="sub">Pick a puzzle</div>
+  <a class="game g3d" href="models.html">
+    <div class="ic">🧸</div>
+    <div><h2>3D Models</h2><p>Turn a toy, unscrew it, and watch the pieces fall away.</p><div class="prog" id="p3d"></div></div>
+  </a>
+  <a class="game g2d" href="classic.html">
+    <div class="ic">🔩</div>
+    <div><h2>Classic Pins</h2><p>Sort stacks of screws from pins into their boxes.</p><div class="prog" id="p2d"></div></div>
+  </a>
+  <div class="foot">No ads, no coins, no timers. Every level can be solved.</div>
+</main>
+<script>
+// Show where each game is up to (read from the games' own saves).
+function progress(key,el){
+  let sv=null; try{sv=JSON.parse(localStorage.getItem(key));}catch(e){}
+  if(!sv||!sv.level){document.getElementById(el).textContent='1000 levels · start at level 1';return;}
+  const n=sv.done?sv.done.split('').filter(c=>c==='1').length:Math.max(0,sv.level-1);
+  document.getElementById(el).textContent=`Level ${sv.level} · ${n} of 1000 done`;
+}
+progress('screwloose.models.v1','p3d');
+progress('screwloose.v1','p2d');
+if('serviceWorker' in navigator&&(location.protocol==='https:'||location.hostname==='localhost')){
+  navigator.serviceWorker.register('sw.js').catch(()=>{});
+}
+</script>
+</body>
+</html>

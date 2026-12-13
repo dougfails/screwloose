@@ -1,0 +1,446 @@
+// 3D renderer for model levels (core3d.js). Classic script: uses window.THREE and defines
+// createModelBoard(). Draws the toy model, its chunks, plates and screws; turns taps into screw indices.
+//
+// Interface used by models.html:
+//   setLevel(lv)  build the model for a level        render(S)  sync screws/plates to a state
+//   lift(i) -> Promise<rect>  unscrew screw i, give its screen rect (the DOM flyer takes over)
+//   hint(i)   turn the model to show screw i and pulse it      destroy()   free the GPU context
+//   snapshot()  dev aid: draw now, return a PNG data URL
+//
+// Kept light for iPhone: body is one merged mesh of only the visible faces, all screws are two
+// instanced draw calls, textures are drawn in code, no shadows, DPR capped at 2, and frames are
+// only drawn while something moves (dragging, falling plates, unscrewing).
+(function () {
+  const THREE = window.THREE;
+  const D2R = Math.PI / 180;
+  const HEAD = 0.48;          // screw scale relative to a voxel (head ~0.44 across)
+  const HEAD_R = 0.46 * HEAD;
+  // Model colours by letter (core3d.js MODELS; uppercase chunks use the same letter).
+  const BODY_COLORS = { w: '#d9a066', c: '#f3e7d3', r: '#d65a4a', y: '#ffd23f', o: '#ff8c1a', b: '#5b8def', g: '#4fbf7a',
+    s: '#b7c0cc', a: '#f0b54a', e: '#f4f6fa', k: '#3b3f47', n: '#8a5a3b', q: '#b5523b', i: '#9fd8f0', t: '#3fb8af', v: '#8e6cc8', f: '#e0614f' };
+  const PLATE_COLORS = ['#eef2f7', '#a8dcd1', '#f6c89f', '#c9b8e8', '#bfe3a6'];
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  const easeInOut = t => t < .5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2;
+  const easeOut = t => 1 - (1 - t) ** 3;
+  const easeOutBack = t => 1 + 2.4 * (t - 1) ** 3 + 1.4 * (t - 1) ** 2;
+
+  window.createModelBoard = function (host, { colors, glyphs, glyphOn, onPick, onBadTap, onLost }) {
+    const canvas = document.createElement('canvas');
+    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: 'low-power' });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    host.innerHTML = '';
+    host.appendChild(canvas);
+
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(34, 1, 0.1, 100);
+    scene.add(camera);
+    scene.add(new THREE.HemisphereLight(0xf2f6ff, 0x6b5a48, 1.7));
+    const sun = new THREE.DirectionalLight(0xffffff, 2.2);
+    sun.position.set(-4, 6, 8);          // a child of the camera: the light follows the view
+    camera.add(sun);
+    const group = new THREE.Group();     // the model; drag rotates this
+    scene.add(group);
+
+    // ---------- shared assets ----------
+    const tile = tileTexture();
+    const bodyMat = new THREE.MeshLambertMaterial({ map: tile, vertexColors: true });
+    const headPlain = buildHead(false), headSlotted = buildHead(true), shankGeo = buildShank();
+    const headMat = new THREE.MeshPhongMaterial({ color: 0xffffff, vertexColors: true, shininess: 80, specular: 0x666666 });
+    const shankMat = new THREE.MeshPhongMaterial({ color: 0xbfc6d0, shininess: 90, specular: 0x888888 });
+    const MAX = 64;
+    const heads = new THREE.InstancedMesh(headSlotted, headMat, MAX), shanks = new THREE.InstancedMesh(shankGeo, shankMat, MAX);
+    heads.frustumCulled = shanks.frustumCulled = false;
+    for (let i = 0; i < MAX; i++) heads.setColorAt(i, new THREE.Color(1, 1, 1));
+    group.add(heads, shanks);
+    const holeGeo = new THREE.CircleGeometry(0.15, 14), holeMat = new THREE.MeshBasicMaterial({ color: 0x2a2018 });
+    const glyphMats = glyphs.map(g => new THREE.MeshBasicMaterial({ map: glyphTexture(g), transparent: true, depthWrite: false }));
+    const glyphGeo = new THREE.PlaneGeometry(0.62, 0.62);
+    const decals = [];
+
+    // ---------- level ----------
+    let lv = null, body = null, bodyHoles = null, plates = [], screws = [], radius = 3, zoom = 1;
+    let partDown = [], wasBlocked = [];
+    const view = { yaw: 35, pitch: 28 };
+    const vel = { yaw: 0, pitch: 0 };
+
+    function setLevel(level) {
+      lv = level;
+      if (body) { group.remove(body); body.geometry.dispose(); }
+      if (bodyHoles) { group.remove(bodyHoles); bodyHoles.dispose(); }
+      plates.forEach(p => { p.mesh.parent?.remove(p.mesh); p.mesh.geometry.dispose(); p.mesh.material.dispose(); });
+      body = new THREE.Mesh(buildBody(lv.model), bodyMat);
+      group.add(body);
+      // holes in the body where body screws sit (visible once a screw is out)
+      const l0 = lv.screws.filter(s => s.part === -1);
+      bodyHoles = new THREE.InstancedMesh(holeGeo, holeMat, Math.max(1, l0.length));
+      bodyHoles.count = l0.length;
+      const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), Z = new THREE.Vector3(0, 0, 1);
+      l0.forEach((s, k) => {
+        q.setFromUnitVectors(Z, new THREE.Vector3(...s.n));
+        bodyHoles.setMatrixAt(k, m4.compose(new THREE.Vector3(...s.pos).addScaledVector(new THREE.Vector3(...s.n), .004), q, new THREE.Vector3(1, 1, 1)));
+      });
+      group.add(bodyHoles);
+      // chunks and plates: one mesh each (they fall separately), with holes where their screws go in
+      plates = lv.parts.map((p, i) => {
+        const chunk = p.kind === 'chunk';
+        const mat = chunk ? new THREE.MeshLambertMaterial({ map: tile, vertexColors: true, transparent: true, opacity: 1 })
+          : new THREE.MeshLambertMaterial({ map: tile, color: PLATE_COLORS[i % PLATE_COLORS.length], transparent: true, opacity: 1 });
+        const mesh = new THREE.Mesh(chunk ? buildChunk(lv.model, p.chunk) : new THREE.BoxGeometry(...p.size), mat);
+        mesh.position.set(...p.center);
+        // which way it falls away: off the face for a plate, out from the middle for a chunk
+        const out = chunk ? new THREE.Vector3(...p.center).setY(p.center[1] * .3) : new THREE.Vector3(...p.n);
+        if (out.lengthSq() < .01) out.set(0, 1, 0);
+        out.normalize();
+        p.screws.forEach(si => {
+          const s = lv.screws[si], h = new THREE.Mesh(holeGeo, holeMat);
+          const n = new THREE.Vector3(...s.n);
+          h.position.set(...s.pos).sub(mesh.position).addScaledVector(n, .003);
+          h.quaternion.setFromUnitVectors(Z, n);
+          mesh.add(h);
+        });
+        group.add(mesh);
+        return { mesh, home: mesh.position.clone(), fall: null, out, chunk };
+      });
+      screws = lv.screws.map(s => ({ base: new THREE.Vector3(...s.pos), n: new THREE.Vector3(...s.n),
+        q0: new THREE.Quaternion().setFromUnitVectors(Z, new THREE.Vector3(...s.n)), out: 0, rot: (s.cell * 1.7) % 6.28, flat: 1, glow: 0, shown: 1, col: new THREE.Color(colors[s.c]), c: s.c }));
+      partDown = lv.parts.map(() => false);
+      wasBlocked = lv.screws.map(() => null);
+      radius = lv.model.radius;
+      view.yaw = 35; view.pitch = 28; zoom = 1;
+      fit(); kick();
+    }
+
+    // ---------- sync with a state ----------
+    function render(S) {
+      if (!lv) return;
+      lv.parts.forEach((p, i) => {
+        const down = p.screws.every(j => S.gone[j]);
+        if (down && !partDown[i]) dropPlate(i);
+        if (!down && partDown[i]) restorePlate(i);
+        partDown[i] = down;
+      });
+      lv.screws.forEach((s, i) => {
+        const sc = screws[i];
+        sc.shown = S.gone[i] ? 0 : 1;
+        if (!S.gone[i]) { sc.out = 0; sc.glow = 0; }
+        const blocked = s.blockers.some(p => !lv.parts[p].screws.every(j => S.gone[j]));
+        if (wasBlocked[i] === true && !blocked && !S.gone[i]) {
+          // revealed: pop up out of the plate's shadow
+          animate(260, e => { sc.flat = .3 + .7 * easeOutBack(e); sc.out = .25 * (1 - e); });
+        } else sc.flat = blocked ? .3 : 1;   // squashed so it stays hidden under the plate
+        wasBlocked[i] = blocked;
+      });
+      kick();
+    }
+
+    function dropPlate(i) {
+      const pl = plates[i], m = pl.mesh;
+      scene.attach(m);   // keep its world position, then fall in world space
+      const nW = pl.out.clone().applyQuaternion(group.quaternion);
+      const v = nW.multiplyScalar(pl.chunk ? 2.2 : 3).add(new THREE.Vector3(0, pl.chunk ? 1.8 : 2.5, 0));
+      const axis = new THREE.Vector3(Math.random() - .5, Math.random() - .5, Math.random() - .5).normalize();
+      const p0 = m.position.clone(), q0 = m.quaternion.clone(), spin = new THREE.Quaternion();
+      pl.fall = animate(900, e => {
+        const t = e * .9;
+        m.position.set(p0.x + v.x * t, p0.y + v.y * t - 9 * t * t, p0.z + v.z * t);
+        m.quaternion.copy(q0).premultiply(spin.setFromAxisAngle(axis, e * (pl.chunk ? 2.5 : 5)));
+        m.material.opacity = e < .6 ? 1 : 1 - (e - .6) / .4;
+      }, () => { m.visible = false; pl.fall = null; });
+    }
+    function restorePlate(i) {
+      const pl = plates[i], m = pl.mesh;
+      if (pl.fall) { anims.splice(anims.indexOf(pl.fall), 1); pl.fall = null; }
+      group.add(m);
+      m.position.copy(pl.home); m.quaternion.identity(); m.material.opacity = 1; m.visible = true;
+    }
+
+    // ---------- camera & frame loop ----------
+    function fit() {
+      const vHalf = camera.fov * D2R / 2, hHalf = Math.atan(Math.tan(vHalf) * camera.aspect);
+      camera.position.set(0, 0, radius / Math.sin(Math.min(vHalf, hHalf)) * 1.0 / zoom);
+      camera.lookAt(0, 0, 0);
+      camera.far = camera.position.z + radius * 4;
+      camera.updateProjectionMatrix();
+    }
+    let raf = 0, anims = [];
+    const kick = () => { if (!raf) raf = requestAnimationFrame(frame); };
+    function animate(dur, fn, done) { const a = { dur, fn, done, t0: null }; anims.push(a); kick(); return a; }
+    function frame(now) {
+      raf = 0;
+      for (const a of anims.slice()) {
+        if (a.t0 === null) a.t0 = now;
+        const e = Math.min(1, (now - a.t0) / a.dur);
+        a.fn(e);
+        if (e >= 1) { const k = anims.indexOf(a); if (k >= 0) anims.splice(k, 1); a.done && a.done(); }
+      }
+      let moving = anims.length > 0;
+      if (!dragging && (Math.abs(vel.yaw) > .02 || Math.abs(vel.pitch) > .02)) {   // a little momentum after a flick
+        view.yaw += vel.yaw; view.pitch = clamp(view.pitch + vel.pitch, -85, 85);
+        vel.yaw *= .92; vel.pitch *= .9; moving = true;
+      }
+      draw();
+      if (moving) kick();
+    }
+    const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), qs = new THREE.Quaternion(), v3 = new THREE.Vector3(), sc3 = new THREE.Vector3();
+    const Z = new THREE.Vector3(0, 0, 1), white = new THREE.Color(1, 1, 1), tmpC = new THREE.Color();
+    const decalOff = new THREE.Matrix4().makeTranslation(0, 0, .33);
+    function screwMatrix(s, out) {
+      q.copy(s.q0).multiply(qs.setFromAxisAngle(Z, s.rot));
+      v3.copy(s.base).addScaledVector(s.n, s.out);
+      sc3.set(HEAD * s.shown, HEAD * s.shown, HEAD * s.shown * s.flat);
+      return out.compose(v3, q, sc3);
+    }
+    function draw() {
+      group.rotation.set(view.pitch * D2R, view.yaw * D2R, 0, 'XYZ');
+      group.updateMatrixWorld();
+      const useGlyphs = glyphOn();
+      heads.geometry = useGlyphs ? headPlain : headSlotted;
+      heads.count = shanks.count = screws.length;
+      screws.forEach((s, i) => {
+        screwMatrix(s, m4);
+        heads.setMatrixAt(i, m4); shanks.setMatrixAt(i, m4);
+        tmpC.copy(s.col); if (s.glow) tmpC.lerp(white, s.glow * .5);
+        heads.setColorAt(i, tmpC);
+        if (useGlyphs) {
+          let d = decals[i];
+          if (!d) { d = decals[i] = new THREE.Mesh(glyphGeo, glyphMats[0]); d.matrixAutoUpdate = false; group.add(d); }
+          d.material = glyphMats[s.c]; d.matrix.multiplyMatrices(m4, decalOff); d.visible = s.shown > 0 && s.flat > .9;
+        }
+      });
+      for (let i = useGlyphs ? screws.length : 0; i < decals.length; i++) decals[i].visible = false;
+      heads.instanceMatrix.needsUpdate = shanks.instanceMatrix.needsUpdate = true;
+      heads.instanceColor.needsUpdate = true;
+      renderer.render(scene, camera);
+    }
+
+    // ---------- screen-space helpers ----------
+    function worldOf(i, lift = .1) { return screws[i].base.clone().addScaledVector(screws[i].n, screws[i].out + lift).applyMatrix4(group.matrixWorld); }
+    function toPx(w) { const r = canvas.getBoundingClientRect(), n = w.clone().project(camera); return { x: r.left + (n.x + 1) / 2 * r.width, y: r.top + (1 - n.y) / 2 * r.height }; }
+    function facing(i) { const nW = screws[i].n.clone().applyQuaternion(group.quaternion); return nW.dot(camera.position.clone().sub(worldOf(i)).normalize()); }
+    const ray = new THREE.Raycaster();
+    function occluders() { return [body, ...plates.filter((p, k) => !partDown[k]).map(p => p.mesh)]; }
+    function visible(i) {
+      const p = worldOf(i, .12), d = camera.position.distanceTo(p);
+      ray.set(camera.position, p.clone().sub(camera.position).normalize()); ray.far = d;
+      const hit = ray.intersectObjects(occluders(), false)[0];
+      return !hit || hit.distance > d - .06;
+    }
+
+    // ---------- public: lift / hint ----------
+    function lift(i) {
+      return new Promise(resolve => {
+        const s = screws[i], r0 = s.rot;
+        animate(190, e => { const k = easeInOut(e); s.out = 1.1 * k; s.rot = r0 + Math.PI * 3 * k; }, () => {
+          draw();
+          const a = toPx(worldOf(i, .15)), right = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0).multiplyScalar(HEAD_R);
+          const b = toPx(worldOf(i, .15).add(right)), rad = Math.max(8, Math.hypot(b.x - a.x, b.y - a.y));
+          s.shown = 0; kick();
+          resolve({ left: a.x - rad, top: a.y - rad, width: rad * 2, height: rad * 2 });
+        });
+      });
+    }
+    function hint(i) {
+      const s = screws[i];
+      // turn the model so the screw faces us, if it doesn't already
+      if (facing(i) < .45 || !visible(i)) {
+        const n = s.n;
+        const y0 = view.pitch, x0 = view.yaw;
+        let ty = x0, tp = 22;
+        if (Math.abs(n.y) > .9) { tp = n.y > 0 ? 60 : -60; }
+        else { ty = Math.atan2(-n.x, n.z) / D2R + (Math.random() < .5 ? -25 : 25); }
+        let dy = ((ty - x0) % 360 + 540) % 360 - 180;
+        animate(600, e => { const k = easeInOut(e); view.yaw = x0 + dy * k; view.pitch = y0 + (tp - y0) * k; });
+      }
+      animate(2600, e => { const b = Math.abs(Math.sin(e * Math.PI * 3)); s.out = .35 * b; s.glow = b; }, () => { s.out = 0; s.glow = 0; });
+    }
+
+    // ---------- input: tap a screw; drag to rotate (with momentum); pinch to zoom ----------
+    const pts = new Map();
+    let dragging = false, downAt = null, last = null, pinch0 = 0, zoom0 = 1;
+    function pickAt(x, y) {
+      const cands = [];
+      for (let i = 0; i < screws.length; i++) {
+        if (!screws[i].shown || !M3.available(lv, state(), i)) continue;
+        if (facing(i) < .12) continue;
+        const p = toPx(worldOf(i)), d = Math.hypot(p.x - x, p.y - y);
+        if (d < 34) cands.push([d, i]);
+      }
+      cands.sort((a, b) => a[0] - b[0]);
+      for (const [, i] of cands) if (visible(i)) return i;
+      return null;
+    }
+    let curState = null; const state = () => curState;
+    function badTapAt(x, y) {
+      const r = canvas.getBoundingClientRect();
+      ray.setFromCamera(new THREE.Vector2((x - r.left) / r.width * 2 - 1, -((y - r.top) / r.height * 2 - 1)), camera);
+      ray.far = Infinity;
+      const hit = ray.intersectObjects(occluders(), false)[0];
+      if (!hit) return;
+      const k = plates.findIndex(p => p.mesh === hit.object);
+      if (k >= 0) {   // a plate: wiggle it, it's still held down
+        const m = plates[k].mesh, home = plates[k].home.clone(), n = plates[k].out;
+        animate(300, e => { m.position.copy(home).addScaledVector(n, Math.sin(e * Math.PI * 3) * .06 * (1 - e)); }, () => m.position.copy(home));
+        onBadTap && onBadTap('plate');
+      }
+    }
+    const onDown = e => {
+      pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+      if (pts.size === 1) { downAt = { x: e.clientX, y: e.clientY, t: performance.now() }; last = { x: e.clientX, y: e.clientY }; dragging = false; vel.yaw = vel.pitch = 0; }
+      if (pts.size === 2) { const [a, b] = [...pts.values()]; pinch0 = Math.hypot(a.x - b.x, a.y - b.y); zoom0 = zoom; dragging = true; }
+    };
+    const onMove = e => {
+      if (!pts.has(e.pointerId)) return;
+      pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (pts.size >= 2) {
+        const [a, b] = [...pts.values()];
+        zoom = clamp(zoom0 * Math.hypot(a.x - b.x, a.y - b.y) / Math.max(1, pinch0), .7, 2); fit(); kick();
+        return;
+      }
+      if (!downAt) return;
+      if (!dragging && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) > 9) dragging = true;
+      if (dragging) {
+        const dx = e.clientX - last.x, dy = e.clientY - last.y;
+        vel.yaw = dx * .55; vel.pitch = dy * .45;
+        view.yaw += vel.yaw; view.pitch = clamp(view.pitch + vel.pitch, -85, 85);
+        kick();
+      }
+      last = { x: e.clientX, y: e.clientY };
+    };
+    const onUp = e => {
+      if (!pts.has(e.pointerId)) return;
+      pts.delete(e.pointerId);
+      if (pts.size) return;
+      const wasDrag = dragging; dragging = false;
+      if (wasDrag) { kick(); downAt = null; return; }
+      vel.yaw = vel.pitch = 0;
+      if (downAt && lv) {
+        const i = pickAt(e.clientX, e.clientY);
+        if (i !== null) onPick(i); else badTapAt(e.clientX, e.clientY);
+      }
+      downAt = null;
+    };
+    const onCancel = e => { pts.delete(e.pointerId); if (!pts.size) { dragging = false; downAt = null; kick(); } };
+    canvas.addEventListener('pointerdown', onDown);
+    canvas.addEventListener('pointermove', onMove);
+    canvas.addEventListener('pointerup', onUp);
+    canvas.addEventListener('pointercancel', onCancel);
+    const onContextLost = e => { e.preventDefault(); onLost && onLost(); };
+    canvas.addEventListener('webglcontextlost', onContextLost);
+
+    const ro = new ResizeObserver(() => {
+      const w = host.clientWidth, h = host.clientHeight;
+      if (!w || !h) return;
+      renderer.setSize(w, h, false);
+      camera.aspect = w / h; fit(); kick();
+    });
+    ro.observe(host);
+
+    function destroy() {
+      cancelAnimationFrame(raf); raf = 0; anims = [];
+      ro.disconnect();
+      canvas.removeEventListener('webglcontextlost', onContextLost);
+      scene.traverse(o => { if (o.geometry) o.geometry.dispose(); if (o.material && o.material !== bodyMat) o.material.dispose(); });
+      tile.dispose(); bodyMat.dispose(); glyphMats.forEach(m => { m.map.dispose(); m.dispose(); });
+      renderer.dispose(); renderer.forceContextLoss();
+      canvas.remove();
+    }
+    function snapshot() { draw(); return canvas.toDataURL('image/png'); }
+
+    return {
+      setLevel, lift, hint, destroy, snapshot,
+      render(S) { curState = S; render(S); },
+      // for tests/automation: screen position of screw i, and whether it's tappable from here
+      screenPos(i) { draw(); return Object.assign(toPx(worldOf(i)), { tappable: facing(i) >= .12 && visible(i) }); },
+    };
+  };
+
+  // ---------- procedural assets ----------
+  // The body: one quad per voxel face not touching another body voxel (faces under chunks are
+  // included, so they're there once the chunk falls). Coloured per voxel; UVs for the tile texture.
+  const buildBody = model => voxelMesh(model.voxels.filter(v => v.owner < 0), [0, 0, 0], 1);
+  // A chunk: a closed solid, centred on its own middle and shrunk a touch so the seam shows.
+  function buildChunk(model, k) {
+    const ch = model.chunks[k];
+    return voxelMesh(ch.voxels.map(j => model.voxels[j]), ch.center, .965);
+  }
+  function voxelMesh(voxels, center, shrink) {
+    const pos = [], nor = [], uv = [], col = [], idx = [];
+    const c = new THREE.Color();
+    const solid = new Set(voxels.map(v => v.p.join(',')));
+    const DIRS = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+    for (const v of voxels) {
+      c.set(BODY_COLORS[v.ch] || '#cccccc');
+      DIRS.forEach(n => {
+        if (solid.has(v.p.map((x, k) => x + n[k]).join(','))) return;
+        // two in-plane axes, ordered so the quad winds outward
+        const a = n.findIndex(x => x), u = [0, 0, 0], w = [0, 0, 0];
+        u[(a + 1) % 3] = 1; w[(a + 2) % 3] = 1;
+        if (n[a] < 0) { const t = u.slice(); u.splice(0, 3, ...w); w.splice(0, 3, ...t); }
+        const base = pos.length / 3;
+        [[-1, -1], [1, -1], [1, 1], [-1, 1]].forEach(([su, sw]) => {
+          pos.push(...v.p.map((x, k) => (x + n[k] * .5 + u[k] * su * .5 + w[k] * sw * .5 - center[k]) * shrink));
+          nor.push(...n); uv.push((su + 1) / 2, (sw + 1) / 2); col.push(c.r, c.g, c.b);
+        });
+        idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+      });
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    g.setIndex(idx);
+    return g;
+  }
+  function buildHead(slotted) {
+    const prof = [[0, 0], [.46, 0], [.475, .06], [.45, .15], [.38, .23], [.24, .29], [0, .305]].map(([x, y]) => new THREE.Vector2(x, y));
+    const parts = [{ g: new THREE.LatheGeometry(prof, 20), c: [1, 1, 1] }];
+    if (slotted) for (const a of [Math.PI / 4, -Math.PI / 4]) {
+      const b = new THREE.BoxGeometry(.56, .08, .09); b.rotateY(a); b.translate(0, .278, 0);
+      parts.push({ g: b, c: [.16, .16, .18] });
+    }
+    return merged(parts).rotateX(Math.PI / 2);
+  }
+  function buildShank() {
+    const pts = [[0, -1.05], [.06, -.97]];
+    for (let y = -.9; y < -.05; y += .12) pts.push([.235, y], [.16, y + .06]);
+    pts.push([.16, 0], [0, 0]);
+    return new THREE.LatheGeometry(pts.map(([x, y]) => new THREE.Vector2(x, y)), 10).rotateX(Math.PI / 2);
+  }
+  function merged(parts) {
+    const pos = [], nor = [], col = [];
+    for (const { g, c } of parts) {
+      const n = g.index ? g.toNonIndexed() : g;
+      pos.push(...n.attributes.position.array); nor.push(...n.attributes.normal.array);
+      for (let i = 0; i < n.attributes.position.count; i++) col.push(...c);
+    }
+    const out = new THREE.BufferGeometry();
+    out.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    out.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+    out.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    return out;
+  }
+  // A soft "toy block" face: light centre, darker bevelled rim. Tinted by vertex/material colour.
+  function tileTexture() {
+    const S = 128, cv = document.createElement('canvas'); cv.width = cv.height = S;
+    const g = cv.getContext('2d');
+    g.fillStyle = '#9a9a9a'; g.fillRect(0, 0, S, S);
+    const rr = (x, y, w, h, r) => { g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r); g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath(); };
+    g.fillStyle = '#d6d6d6'; rr(3, 3, S - 6, S - 6, 16); g.fill();
+    const grad = g.createLinearGradient(0, 0, S, S);
+    grad.addColorStop(0, '#ffffff'); grad.addColorStop(1, '#ececec');
+    g.fillStyle = grad; rr(8, 8, S - 16, S - 16, 12); g.fill();
+    const t = new THREE.CanvasTexture(cv);
+    t.colorSpace = THREE.SRGBColorSpace;
+    t.anisotropy = 2;
+    return t;
+  }
+  function glyphTexture(ch) {
+    const cv = document.createElement('canvas'); cv.width = cv.height = 128;
+    const g = cv.getContext('2d');
+    g.fillStyle = 'rgba(0,0,0,.62)'; g.font = '900 78px -apple-system, system-ui, sans-serif';
+    g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(ch, 64, 70);
+    const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace; return t;
+  }
+})();

@@ -1,0 +1,574 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Screw Loose">
+<meta name="theme-color" content="#1d2433">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<title>Screw Loose</title>
+<style>
+:root{
+  --bg1:#2a3550; --bg2:#121826; --panel:rgba(255,255,255,.07);
+  --text:#eef1f7; --muted:#9aa4b8; --accent:#ffc53d;
+  --s:40px; --bs:34px; --ts:38px;
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%}
+body{
+  background:radial-gradient(120% 80% at 50% 0%,var(--bg1),var(--bg2));
+  color:var(--text);
+  font-family:ui-rounded,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+  -webkit-user-select:none;user-select:none;-webkit-touch-callout:none;
+  touch-action:manipulation;overflow:hidden;overscroll-behavior:none;
+}
+#app{
+  display:flex;flex-direction:column;gap:10px;
+  height:100vh;height:100dvh;max-width:560px;margin:0 auto;
+  padding:calc(env(safe-area-inset-top) + 8px) 12px calc(env(safe-area-inset-bottom) + 10px);
+}
+header{display:flex;align-items:center;justify-content:space-between}
+#level{font-weight:800;font-size:20px;letter-spacing:.3px;background:none;border:0;color:var(--text);font-family:inherit;padding:6px 10px;border-radius:12px}
+#level::after{content:" ▾";font-size:13px;color:var(--muted)}
+#level:active{background:var(--panel)}
+.iconbtn{background:var(--panel);border:0;color:var(--text);width:40px;height:40px;border-radius:12px;font-size:20px}
+#tip{font-size:13px;color:var(--muted);text-align:center;margin:-4px 8px 0;line-height:1.35}
+#tip:empty{display:none}
+
+/* ---- screws ---- */
+.screw{
+  position:relative;flex:none;width:var(--s);height:var(--s);border-radius:50%;
+  background:radial-gradient(circle at 34% 28%,rgba(255,255,255,.6),rgba(255,255,255,0) 42%),var(--c);
+  box-shadow:inset 0 -3px 0 rgba(0,0,0,.28),inset 0 0 0 1px rgba(0,0,0,.15),0 2px 3px rgba(0,0,0,.45);
+}
+.screw::before,.screw::after{
+  content:"";position:absolute;left:50%;top:50%;width:52%;height:12%;
+  background:rgba(0,0,0,.38);border-radius:2px;transform:translate(-50%,-50%) rotate(45deg);
+}
+.screw::after{transform:translate(-50%,-50%) rotate(-45deg)}
+.screw .g{position:absolute;inset:0;display:none;place-items:center;font-size:calc(var(--s)*.5);font-weight:900;color:rgba(0,0,0,.6);line-height:1}
+body.glyphs .screw::before,body.glyphs .screw::after{display:none}
+body.glyphs .screw .g{display:grid}
+
+/* ---- boxes ---- */
+#boxes{display:flex;justify-content:center;align-items:center;gap:12px;min-height:calc(var(--bs) + 22px)}
+.box{
+  position:relative;display:flex;gap:6px;padding:9px 10px;border-radius:14px;
+  background:var(--c);
+  background:linear-gradient(color-mix(in srgb,var(--c) 70%,white),var(--c));
+  box-shadow:inset 0 -4px 0 rgba(0,0,0,.25),0 4px 10px rgba(0,0,0,.35);
+}
+.box .bg{position:absolute;top:-9px;left:-6px;width:20px;height:20px;border-radius:50%;background:#fff;color:#222;font-size:12px;font-weight:900;display:none;place-items:center;box-shadow:0 1px 3px rgba(0,0,0,.4)}
+body.glyphs .box .bg{display:grid}
+.hole{width:var(--bs);height:var(--bs);border-radius:50%;background:rgba(0,0,0,.28);box-shadow:inset 0 2px 4px rgba(0,0,0,.45);display:grid;place-items:center}
+.hole .screw{--s:var(--bs)}
+.box.empty{width:calc(var(--bs)*3 + 32px);height:calc(var(--bs) + 18px);background:rgba(255,255,255,.04);box-shadow:inset 0 0 0 2px rgba(255,255,255,.07)}
+.box.done{animation:boxDone .34s ease-in forwards}
+.box.enter{animation:boxIn .3s ease-out}
+@keyframes boxDone{35%{transform:scale(1.12)}100%{transform:translateY(-70px) scale(.6);opacity:0}}
+@keyframes boxIn{from{transform:translateY(-30px) scale(.7);opacity:0}}
+#next{display:flex;justify-content:center;align-items:center;gap:6px;font-size:12px;color:var(--muted);min-height:18px}
+#next i{display:inline-grid;place-items:center;width:16px;height:16px;border-radius:4px;background:var(--c);font-style:normal;font-size:10px;font-weight:900;color:rgba(0,0,0,.6)}
+body:not(.glyphs) #next i{font-size:0}
+
+/* ---- tray ---- */
+#tray{display:flex;justify-content:center;gap:6px;padding:8px;border-radius:18px;background:rgba(0,0,0,.25);box-shadow:inset 0 2px 6px rgba(0,0,0,.45);transition:box-shadow .2s}
+#tray.danger{box-shadow:inset 0 2px 6px rgba(0,0,0,.45),0 0 0 2px rgba(229,72,77,.75)}
+.slot{width:var(--ts);height:var(--ts);border-radius:50%;border:2px dashed rgba(255,255,255,.15);display:grid;place-items:center}
+.slot .screw{--s:calc(var(--ts) - 4px)}
+.slot.extra{border-color:rgba(255,197,61,.5)}
+
+/* ---- board ---- */
+#board{flex:1 1 0;min-height:0;display:flex;align-items:flex-end;justify-content:center;padding-bottom:4px}
+#board.b3d{position:relative;display:block;padding:0}
+#board.b3d canvas{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none}
+.pin{
+  position:relative;flex:1 1 0;max-width:calc(var(--s) + 34px);
+  height:calc(var(--cap) * (var(--s) + 3px) + 30px);
+  display:flex;flex-direction:column-reverse;align-items:center;padding-bottom:16px;cursor:pointer;
+}
+.pin::before{content:"";position:absolute;bottom:8px;left:50%;width:8px;height:calc(100% - 6px);transform:translateX(-50%);border-radius:4px;background:linear-gradient(90deg,#7c8598,#e2e7f0 45%,#8d97ab)}
+.pin::after{content:"";position:absolute;bottom:0;left:50%;width:calc(var(--s) + 12px);transform:translateX(-50%);height:12px;border-radius:6px;background:linear-gradient(#6a5139,#3d2e20);box-shadow:0 3px 6px rgba(0,0,0,.4)}
+.pin .screw{margin-top:3px;z-index:1;transition:transform .12s}
+.pin .screw.top{transform:translateY(-5px)}
+.pin.shake{animation:shake .32s}
+.pin.hint .screw.top{animation:pulse .9s ease-in-out 3}
+@keyframes shake{20%,60%{transform:translateX(-6px)}40%,80%{transform:translateX(6px)}}
+@keyframes pulse{50%{transform:translateY(-12px);box-shadow:0 0 0 4px #fff,0 0 18px 6px rgba(255,255,255,.6)}}
+
+/* ---- footer ---- */
+footer{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.btn{background:var(--panel);border:0;color:var(--text);border-radius:14px;padding:9px 4px;font-size:12px;font-weight:600;display:flex;flex-direction:column;align-items:center;gap:2px;font-family:inherit}
+.btn b{font-size:20px;line-height:1.1}
+.btn:disabled{opacity:.35}
+.btn:active,.iconbtn:active{transform:scale(.95)}
+
+/* ---- overlay bits ---- */
+.flyer{position:fixed;z-index:40;pointer-events:none;margin:0}
+#modal{position:fixed;inset:0;z-index:50;display:none;place-items:center;background:rgba(5,8,15,.6);-webkit-backdrop-filter:blur(4px);backdrop-filter:blur(4px)}
+#modal.show{display:grid}
+.card{background:#232c40;border-radius:22px;padding:22px 20px;width:min(88vw,340px);text-align:center;box-shadow:0 12px 40px rgba(0,0,0,.5);animation:boxIn .25s ease-out}
+.card h2{margin:0 0 6px;font-size:22px}
+.card p{margin:0;color:var(--muted);font-size:14px;line-height:1.4}
+.card .row{display:flex;flex-direction:column;gap:8px;margin-top:16px}
+.big,.ghost{border:0;border-radius:14px;padding:13px;font-size:16px;font-weight:700;font-family:inherit}
+.big{background:var(--accent);color:#1b1b1b}
+.ghost{background:rgba(255,255,255,.08);color:var(--text)}
+.toggle{display:flex;justify-content:space-between;align-items:center;padding:12px 4px;border-bottom:1px solid rgba(255,255,255,.07);font-size:15px;text-align:left}
+.toggle input{width:22px;height:22px;accent-color:var(--accent)}
+#toast{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom) + 90px);transform:translateX(-50%) translateY(20px);background:#0d1220;color:var(--text);padding:10px 16px;border-radius:12px;font-size:14px;opacity:0;transition:.25s;pointer-events:none;z-index:60;width:max-content;max-width:86vw;text-align:center}
+#toast.show{opacity:1;transform:translateX(-50%)}
+.confetti{position:fixed;top:-12px;width:8px;height:12px;z-index:45;pointer-events:none;border-radius:2px}
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <button class="iconbtn" id="restart" aria-label="Restart level">⟲</button>
+    <button id="level" aria-label="Choose a level">Level 1</button>
+    <button class="iconbtn" id="settings" aria-label="Settings">⚙︎</button>
+  </header>
+  <div id="tip"></div>
+  <div id="boxes"></div>
+  <div id="next"></div>
+  <div id="tray"></div>
+  <div id="board"></div>
+  <footer>
+    <button class="btn" id="undo"><b>↶</b>Undo</button>
+    <button class="btn" id="hint"><b>💡</b>Hint</button>
+    <button class="btn" id="extra"><b>＋</b>Extra slot</button>
+    <button class="btn" id="skip"><b>⇥</b>New level</button>
+  </footer>
+</div>
+<div id="modal"><div class="card" id="card"></div></div>
+<div id="toast"></div>
+
+<script>
+// ===================== CORE START =====================
+// Pure game logic: no DOM access. tests/core.test.mjs extracts and runs this block in Node.
+
+const BOX_SIZE = 3;          // screws per box
+const ACTIVE_BOXES = 2;      // boxes open at once
+const BASE_TRAY = 5;         // holding-tray slots before the free extra slot
+const NUM_COLORS = 9;
+
+function mulberry32(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};}
+function shuffle(arr,rng){for(let i=arr.length-1;i>0;i--){const j=Math.floor(rng()*(i+1));[arr[i],arr[j]]=[arr[j],arr[i]];}return arr;}
+
+// State shape:
+// { pins:[[color,...bottom→top]], cap, boxes:[{c,n}|null], queue:[color...], qi, tray:[color...], trayCap }
+function clone(s){
+  return {pins:s.pins.map(p=>p.slice()),cap:s.cap,boxes:s.boxes.map(b=>b?{c:b.c,n:b.n}:null),
+          queue:s.queue,qi:s.qi,tray:s.tray.slice(),trayCap:s.trayCap};
+}
+
+// Where would the top screw of pin p go? Matching open box first, otherwise the tray.
+function target(s,p){
+  const pin=s.pins[p]; if(!pin||!pin.length) return null;
+  const c=pin[pin.length-1];
+  for(let i=0;i<s.boxes.length;i++){const b=s.boxes[i]; if(b&&b.c===c&&b.n<BOX_SIZE) return {kind:'box',i,hole:b.n,c};}
+  if(s.tray.length<s.trayCap) return {kind:'tray',i:s.tray.length,c};
+  return null;
+}
+function place(s,p){
+  const t=target(s,p); if(!t) return null;
+  const n=clone(s); const c=n.pins[p].pop();
+  if(t.kind==='box') n.boxes[t.i].n++; else n.tray.push(c);
+  return n;
+}
+// Clear full boxes, bring in the next ones, and pull matching tray screws into them. Mutates s.
+function settle(s){
+  let changed=true;
+  while(changed){
+    changed=false;
+    for(let i=0;i<s.boxes.length;i++){
+      const b=s.boxes[i];
+      if(b&&b.n>=BOX_SIZE){s.boxes[i]=s.qi<s.queue.length?{c:s.queue[s.qi++],n:0}:null;changed=true;}
+    }
+    for(const b of s.boxes){
+      if(!b) continue;
+      for(let j=0;j<s.tray.length&&b.n<BOX_SIZE;){
+        if(s.tray[j]===b.c){s.tray.splice(j,1);b.n++;changed=true;} else j++;
+      }
+    }
+  }
+  return s;
+}
+function step(s,p){const n=place(s,p);return n?settle(n):null;}
+function won(s){return s.pins.every(p=>!p.length)&&!s.tray.length;}
+function movesLeft(s){for(let p=0;p<s.pins.length;p++) if(target(s,p)) return true; return false;}
+function stateKey(s){
+  return s.pins.map(p=>p.join('')).join('|')+'/'+s.qi+'/'+
+    s.boxes.map(b=>b?b.c+''+b.n:'-').join(',')+'/'+s.tray.slice().sort().join('')+'/'+s.trayCap;
+}
+function nextNeed(s,c){for(let i=s.qi;i<s.queue.length;i++) if(s.queue[i]===c) return i-s.qi; return 99;}
+
+// Depth-first solver. Returns an array of pin indices (a solution), null (no solution),
+// or undefined (gave up after `limit` nodes).
+// A move into a matching box never hurts, so when one exists it is the only move tried.
+function solve(start,limit=60000){
+  const seen=new Set(); let nodes=0; const path=[];
+  function dfs(s){
+    if(won(s)) return true;
+    if(++nodes>limit) throw 0;
+    const k=stateKey(s); if(seen.has(k)) return false; seen.add(k);
+    let opts=[];
+    for(let p=0;p<s.pins.length;p++){
+      const t=target(s,p); if(!t) continue;
+      if(t.kind==='box'){opts=[[0,p]];break;}
+      opts.push([1+nextNeed(s,t.c),p]);
+    }
+    opts.sort((a,b)=>a[0]-b[0]);
+    for(const [,p] of opts){path.push(p); if(dfs(step(s,p))) return true; path.pop();}
+    return false;
+  }
+  try{return dfs(clone(start))?path.slice():null;}catch(e){if(e===0) return undefined; throw e;}
+}
+
+// Smallest tray size that still lets the level be solved (null if unknown/unsolvable).
+function trayNeeded(s,maxTray){
+  for(let k=0;k<=maxTray;k++){
+    const t=clone(s); t.trayCap=k;
+    const r=solve(t,40000);
+    if(r===undefined) return null;
+    if(r) return k;
+  }
+  return null;
+}
+
+function levelParams(L){
+  return {
+    colors: Math.min(3+Math.floor((L-1)/3), NUM_COLORS),
+    doubleChance: L<5?0:Math.min(.6,(L-4)*.06),   // chance a colour needs 2 boxes (6 screws)
+    minNeed: L<3?0: L<8?2: L<15?3: 4,              // how much tray juggling the level must require
+  };
+}
+
+// Build a random level. Every level returned is solvable with BASE_TRAY slots and no extra slot,
+// and (when possible within 80 attempts) needs at least levelParams(L).minNeed tray slots.
+function generate(L,seed){
+  const rng=mulberry32(seed); const P=levelParams(L);
+  let best=null;
+  for(let attempt=0;attempt<80;attempt++){
+    const palette=shuffle([...Array(NUM_COLORS).keys()],rng).slice(0,P.colors);
+    const queue=[];
+    for(const c of palette){const b=rng()<P.doubleChance?2:1; for(let i=0;i<b;i++) queue.push(c);}
+    shuffle(queue,rng);
+    const screws=[]; for(const c of queue) for(let i=0;i<BOX_SIZE;i++) screws.push(c);
+    shuffle(screws,rng);
+    const total=screws.length;
+    const pinsN=Math.min(8,Math.max(4,Math.round(total/4.5)));
+    const cap=Math.max(4,Math.ceil(total/pinsN)+1);
+    const pins=Array.from({length:pinsN},()=>[]);
+    for(const c of screws){let p; do{p=Math.floor(rng()*pinsN);}while(pins[p].length>=cap); pins[p].push(c);}
+    const s={pins,cap,boxes:[],queue,qi:0,tray:[],trayCap:BASE_TRAY};
+    for(let i=0;i<ACTIVE_BOXES;i++) s.boxes.push(s.qi<queue.length?{c:queue[s.qi++],n:0}:null);
+    // Must be solvable with the base tray (no extra slot).
+    if(!Array.isArray(solve(s,40000))) continue;
+    if(P.minNeed===0) return s;
+    // Hard enough: provably NOT solvable with minNeed-1 slots (then no smaller tray works
+    // either, so one search is enough). "Unknown" (search too big) is kept as a fallback.
+    const e=clone(s); e.trayCap=P.minNeed-1;
+    const easy=solve(e,40000);
+    if(easy===null) return s;
+    const score=easy===undefined?2:1;
+    if(!best||score>best.score) best={s,score};
+  }
+  return best?best.s:generate(1,seed+1);
+}
+// ====================== CORE END ======================
+</script>
+
+<script src="levels.js"></script>
+<script src="levels2d.js"></script>
+<script>
+// ===================== UI =====================
+const HAS_3D_BOARD=true;   // tools/release.py sets this false in the standalone single file
+const COLORS=['#e5484d','#f76b15','#ffc53d','#46a758','#12a594','#3e63dd','#8e4ec6','#e93d82','#a18072'];
+const GLYPHS=['●','▲','■','◆','★','✚','♥','♣','⬣'].map(g=>g+'︎');
+const WIN_LINES=['Not a single screw loose.','Torqued to perfection.','Nice and tight.','Snug as a bolt.','Everything in its place.','Smooth operator.'];
+const STORE='screwloose.v1';
+
+const $=q=>document.querySelector(q);
+const app=$('#app'),boxesEl=$('#boxes'),trayEl=$('#tray'),boardEl=$('#board'),nextEl=$('#next');
+let level=1,seed=0,Init=null,S=null,hist=[],busy=false;
+let settings={sound:true,glyphs:false,board3d:false,silentSound:true};
+let done='';   // finished levels ('0'/'1' per level, see levels.js)
+
+const screwHTML=(c,cls='')=>`<div class="screw ${cls}" style="--c:${COLORS[c]}"><span class="g">${GLYPHS[c]}</span></div>`;
+
+function save(){
+  try{localStorage.setItem(STORE,JSON.stringify({level,seed,init:Init,state:S,hist:hist.slice(-60),settings,done}));}catch(e){}
+}
+function load(){try{return JSON.parse(localStorage.getItem(STORE));}catch(e){return null;}}
+
+function layout(){
+  const W=Math.min(window.innerWidth,560)-24;
+  const bh=boardEl.clientHeight||300;
+  const s=Math.max(20,Math.floor(Math.min(46,W/S.pins.length-14,(bh-34)/S.cap-3)));
+  boardEl.style.setProperty('--s',s+'px');
+  const nb=S.boxes.length;
+  app.style.setProperty('--bs',Math.floor(Math.min(38,((W-12*(nb-1))/nb-32)/3))+'px');
+  app.style.setProperty('--ts',Math.floor(Math.min(44,(W-16)/S.trayCap-8))+'px');
+}
+
+// ---- board renderers ----
+// The board view is swappable: DomBoard (below) or the optional three.js board in board3d.js.
+// Both offer render(S), lift(p) -> Promise<rect of the top screw>, shake(p), hint(p), destroy().
+const DomBoard={
+  render(S){
+    boardEl.style.setProperty('--cap',S.cap);
+    boardEl.innerHTML=S.pins.map((p,i)=>`<div class="pin" data-p="${i}">${p.map((c,k)=>screwHTML(c,k===p.length-1?'top':'')).join('')}</div>`).join('');
+  },
+  lift(p){return Promise.resolve(boardEl.children[p].querySelector('.screw.top').getBoundingClientRect());},
+  shake(p){const el=boardEl.children[p];el.classList.remove('shake');void el.offsetWidth;el.classList.add('shake');},
+  hint(p){const el=boardEl.children[p];el.classList.remove('hint');void el.offsetWidth;el.classList.add('hint');},
+  destroy(){boardEl.innerHTML='';},
+};
+let Board=DomBoard;
+
+const loadScript=src=>new Promise((ok,fail)=>{const el=document.createElement('script');el.src=src;el.onload=ok;el.onerror=fail;document.head.appendChild(el);});
+async function applyBoard(){
+  const want=!!settings.board3d;
+  if(want===!!Board.is3D) return;
+  if(!want){Board.destroy();Board=DomBoard;if(S) render();return;}
+  try{
+    if(!HAS_3D_BOARD) throw new Error('not in this build');
+    if(!window.createBoard3D){await loadScript('vendor/three/three.classic.min.js');await loadScript('board3d.js');}
+    if(!settings.board3d||Board.is3D) return;          // toggled again while loading
+    Board=window.createBoard3D(boardEl,{colors:COLORS,glyphs:GLYPHS,glyphOn:()=>!!settings.glyphs,onPick:onPin,
+      onLost:()=>{settings.board3d=false;save();applyBoard();toast('3D board stopped; back to the flat board.');}});
+    if(S) render();
+  }catch(e){
+    console.warn('3D board unavailable',e);
+    settings.board3d=false;save();
+    toast('3D board isn’t available on this device.');
+  }
+}
+
+function render(enter=[]){
+  $('#level').textContent='Level '+level;
+  $('#tip').textContent=level<=2?'Tap a pin to move its top screw. Matching colours drop into their box; the rest wait in the tray. Fill the tray and you’re stuck!':'';
+  boxesEl.innerHTML=S.boxes.map((b,i)=>{
+    if(!b) return '<div class="box empty"></div>';
+    let h=''; for(let k=0;k<BOX_SIZE;k++) h+=`<div class="hole">${k<b.n?screwHTML(b.c):''}</div>`;
+    return `<div class="box${enter.includes(i)?' enter':''}" style="--c:${COLORS[b.c]}"><span class="bg">${GLYPHS[b.c]}</span>${h}</div>`;
+  }).join('');
+  const rest=S.queue.length-S.qi;
+  nextEl.innerHTML=rest?'Next '+S.queue.slice(S.qi,S.qi+4).map(c=>`<i style="--c:${COLORS[c]}">${GLYPHS[c]}</i>`).join('')+(rest>4?` +${rest-4}`:''):(S.boxes.some(b=>b)?'Last boxes!':'');
+  let t=''; for(let i=0;i<S.trayCap;i++) t+=`<div class="slot${i>=BASE_TRAY?' extra':''}">${i<S.tray.length?screwHTML(S.tray[i]):''}</div>`;
+  trayEl.innerHTML=t;
+  trayEl.classList.toggle('danger',S.tray.length>=S.trayCap-1&&!won(S));
+  Board.render(S);
+  $('#undo').disabled=!hist.length;
+  $('#extra').disabled=S.trayCap>BASE_TRAY;
+  layout();
+}
+
+// ---- sound (Web Audio; iOS mutes it when the silent switch is on) ----
+let AC=null;
+// iPhone silent mode mutes web audio. On iOS 17+ the Audio Session API lets the game ask to
+// play anyway ('playback'); 'ambient' respects silent mode and mixes with other apps' audio.
+function applyAudioSession(){
+  try{if(navigator.audioSession) navigator.audioSession.type=settings.sound&&settings.silentSound?'playback':'ambient';}catch(e){}
+}
+function unlockAudio(){applyAudioSession();
+  if(!AC){try{AC=new (window.AudioContext||window.webkitAudioContext)();}catch(e){}}
+  if(AC&&AC.state==='suspended') AC.resume();
+}
+function tone(f,d,type='triangle',v=.12,when=0){
+  const t=AC.currentTime+when,o=AC.createOscillator(),g=AC.createGain();
+  o.type=type;o.frequency.setValueAtTime(f,t);g.gain.setValueAtTime(v,t);g.gain.exponentialRampToValueAtTime(.001,t+d);
+  o.connect(g).connect(AC.destination);o.start(t);o.stop(t+d+.03);
+}
+function sfx(n){
+  if(!settings.sound||!AC) return;
+  if(n==='click'){tone(2200,.03,'square',.03);tone(950,.06);}
+  else if(n==='bad'){tone(150,.16,'sawtooth',.07);}
+  else if(n==='done'){[660,880,1175].forEach((f,i)=>tone(f,.13,'triangle',.11,i*.07));}
+  else if(n==='win'){[523,659,784,1047].forEach((f,i)=>tone(f,.25,'triangle',.13,i*.11));}
+}
+
+function toast(msg){const t=$('#toast');t.textContent=msg;t.classList.add('show');clearTimeout(toast.h);toast.h=setTimeout(()=>t.classList.remove('show'),2600);}
+
+function fly(from,toEl,c,done){
+  const f=document.createElement('div');
+  f.className='screw flyer';f.innerHTML=`<span class="g">${GLYPHS[c]}</span>`;
+  f.style.cssText=`--c:${COLORS[c]};--s:${from.width}px;width:${from.width}px;height:${from.height}px;left:${from.left}px;top:${from.top}px`;
+  document.body.appendChild(f);
+  const to=toEl.getBoundingClientRect();
+  const dx=to.left+to.width/2-(from.left+from.width/2),dy=to.top+to.height/2-(from.top+from.height/2);
+  const sc=Math.min(to.width,to.height)/from.width;
+  const a=f.animate([
+    {transform:'translate(0,0) scale(1) rotate(0)'},
+    {transform:`translate(${dx*.5}px,${dy*.5-30}px) scale(${(1+sc)/2*1.15}) rotate(200deg)`},
+    {transform:`translate(${dx}px,${dy}px) scale(${sc}) rotate(360deg)`}
+  ],{duration:250,easing:'ease-in-out'});
+  a.onfinish=()=>{f.remove();done();};
+}
+
+function onPin(p){
+  if(busy||$('#modal').classList.contains('show')) return;
+  unlockAudio();
+  const t=target(S,p);
+  if(!t){
+    if(!S.pins[p].length) return;
+    Board.shake(p);
+    sfx('bad');toast('The tray is full — try another pin or Undo.');
+    return;
+  }
+  busy=true;
+  Board.lift(p).then(from=>{
+    hist.push(clone(S)); if(hist.length>300) hist.shift();
+    S=place(S,p); render();
+    const dest=t.kind==='box'?boxesEl.children[t.i].querySelectorAll('.hole')[t.hole]:trayEl.children[t.i];
+    const landed=dest.querySelector('.screw'); landed.style.visibility='hidden';
+    fly(from,dest,t.c,()=>{landed.style.visibility='';sfx('click');afterPlace();});
+  });
+}
+
+function afterPlace(){
+  const full=[];S.boxes.forEach((b,i)=>{if(b&&b.n>=BOX_SIZE) full.push(i);});
+  if(!full.length) return finishMove();
+  full.forEach(i=>boxesEl.children[i].classList.add('done'));
+  sfx('done');
+  setTimeout(()=>{S=settle(clone(S));render(full.filter(i=>S.boxes[i]));finishMove();},340);
+}
+
+function finishMove(){
+  busy=false;save();
+  if(won(S)) setTimeout(showWin,250);
+  else if(!movesLeft(S)) setTimeout(showStuck,350);
+}
+
+// Campaign levels 1–1000 come precomputed from levels2d.js (instant; identical to
+// generate(L, levelSeed('2d', L))). Shuffles and bonus levels past 1000 are generated live.
+function campaignLevel(L){
+  const e=typeof LEVELS2D!=='undefined'&&LEVELS2D[L-1]; if(!e) return null;
+  const [cap,pins,queue]=e.split(':');
+  const s={pins:pins.split('|').map(p=>[...p].map(Number)),cap:+cap,boxes:[],queue:[...queue].map(Number),qi:0,tray:[],trayCap:BASE_TRAY};
+  for(let i=0;i<ACTIVE_BOXES;i++) s.boxes.push(s.qi<s.queue.length?{c:s.queue[s.qi++],n:0}:null);
+  return s;
+}
+// Level L is always the same puzzle (levelSeed); pass a seed only for a shuffled alternative.
+function newLevel(L,sd){
+  level=L; seed=sd??levelSeed('2d',L);
+  Init=(sd===undefined&&campaignLevel(L))||generate(level,seed); S=clone(Init); hist=[]; render(); save();
+}
+
+// ---- modals ----
+function openModal(html,handlers={}){
+  $('#card').innerHTML=html;$('#modal').classList.add('show');
+  for(const [id,fn] of Object.entries(handlers)) $('#'+id).onclick=()=>{closeModal();fn();};
+}
+function closeModal(){$('#modal').classList.remove('show');}
+
+function confetti(){
+  for(let i=0;i<46;i++){
+    const d=document.createElement('div');d.className='confetti';
+    d.style.left=Math.random()*100+'vw';d.style.background=COLORS[i%COLORS.length];
+    document.body.appendChild(d);
+    const a=d.animate([{transform:'translateY(0) rotate(0)'},{transform:`translate(${(Math.random()-.5)*120}px,${window.innerHeight+30}px) rotate(${Math.random()*720}deg)`}],
+      {duration:1400+Math.random()*1200,delay:Math.random()*300,easing:'cubic-bezier(.2,.6,.4,1)'});
+    a.onfinish=()=>d.remove();
+  }
+}
+function showWin(){
+  sfx('win');confetti();
+  done=markDone(done,level);save();
+  const msg=level===LEVELS?`That’s all ${LEVELS} levels — amazing! Bonus levels keep going from here.`:WIN_LINES[Math.floor(Math.random()*WIN_LINES.length)];
+  openModal(`<h2>Level ${level} cleared!</h2><p>${msg}</p>
+    <div class="row"><button class="big" id="m-next">Next level</button></div>`,
+    {'m-next':()=>newLevel(level+1)});
+}
+function chooseLevel(){
+  if(busy) return;
+  showLevelSelect({current:level,done,open:html=>openModal(html),close:closeModal,go:L=>newLevel(L)});
+}
+function showStuck(){
+  const canExtra=S.trayCap===BASE_TRAY;
+  openModal(`<h2>Stuck!</h2><p>The tray is full and nothing can move.</p>
+    <div class="row">
+      <button class="big" id="m-undo">Undo last move</button>
+      ${canExtra?'<button class="ghost" id="m-extra">Use the extra slot</button>':''}
+      <button class="ghost" id="m-restart">Restart level</button>
+    </div>`,
+    {'m-undo':undo,'m-restart':restart,...(canExtra?{'m-extra':extraSlot}:{})});
+}
+function showSettings(){
+  openModal(`<h2>Settings</h2>
+    <label class="toggle">Sound<input type="checkbox" id="s-sound" ${settings.sound?'checked':''}></label>
+    ${navigator.audioSession?`<label class="toggle">Sound even when iPhone is on silent<input type="checkbox" id="s-silent" ${settings.silentSound?'checked':''}></label>`:''}
+    <label class="toggle">Colour-blind symbols<input type="checkbox" id="s-glyphs" ${settings.glyphs?'checked':''}></label>
+    ${HAS_3D_BOARD?`<label class="toggle">3D board (beta) — drag to tilt<input type="checkbox" id="s-3d" ${settings.board3d?'checked':''}></label>`:''}
+    <div class="row">
+      <button class="ghost" id="m-choose">Choose level</button>
+      <button class="ghost" id="m-reroll">Shuffle this level</button>
+      <button class="ghost" id="m-menu">Main menu</button>
+      <button class="ghost" id="m-reset">Reset to level 1</button>
+      <button class="big" id="m-close">Done</button>
+    </div>
+    <p style="margin-top:14px;font-size:12px">No ads, no coins, no timers. Every level can be solved without the extra slot.</p>`,
+    {'m-close':()=>{},'m-reroll':()=>newLevel(level,(Math.random()*2**31)|0),'m-choose':chooseLevel,'m-menu':()=>{location.href='index.html';},'m-reset':()=>{
+      openModal('<h2>Start over?</h2><p>This takes you back to level 1.</p><div class="row"><button class="big" id="r-yes">Yes, reset</button><button class="ghost" id="r-no">Cancel</button></div>',
+        {'r-yes':()=>newLevel(1),'r-no':()=>{}});
+    }});
+  $('#s-sound').onchange=e=>{settings.sound=e.target.checked;unlockAudio();save();};
+  if($('#s-silent')) $('#s-silent').onchange=e=>{settings.silentSound=e.target.checked;unlockAudio();save();};
+  $('#s-glyphs').onchange=e=>{settings.glyphs=e.target.checked;applySettings();if(S) render();save();};
+  if(HAS_3D_BOARD) $('#s-3d').onchange=e=>{settings.board3d=e.target.checked;save();applyBoard();};
+}
+function applySettings(){document.body.classList.toggle('glyphs',!!settings.glyphs);}
+
+// ---- actions ----
+function undo(){if(busy||!hist.length) return;S=hist.pop();render();save();}
+function restart(){if(busy) return;S=clone(Init);hist=[];render();save();}
+function extraSlot(){
+  if(busy||S.trayCap>BASE_TRAY) return;
+  hist.push(clone(S));S=clone(S);S.trayCap=BASE_TRAY+1;render();save();
+  toast('Extra slot added for this level.');
+}
+function hint(){
+  if(busy) return;
+  const r=solve(S,150000);
+  if(r===undefined) return toast('Too tangled for me to work out — try Undo.');
+  if(!r) return toast('There’s no way out from here. Try Undo.');
+  if(!r.length) return;
+  Board.hint(r[0]);
+}
+
+boardEl.addEventListener('click',e=>{const pin=e.target.closest('.pin');if(pin) onPin(+pin.dataset.p);});
+$('#undo').onclick=undo;
+$('#hint').onclick=hint;
+$('#extra').onclick=extraSlot;
+$('#restart').onclick=restart;
+$('#settings').onclick=showSettings;
+$('#skip').onclick=()=>{if(!busy) openModal('<h2>New level?</h2><p>Swap this level for a fresh random puzzle at the same difficulty. (Choose level always brings back the original.)</p><div class="row"><button class="big" id="k-yes">New puzzle</button><button class="ghost" id="k-no">Keep playing</button></div>',{'k-yes':()=>newLevel(level,(Math.random()*2**31)|0),'k-no':()=>{}});};
+$('#level').onclick=chooseLevel;
+window.addEventListener('resize',()=>S&&render());
+document.addEventListener('gesturestart',e=>e.preventDefault());
+
+// ---- boot ----
+(function boot(){
+  const sv=load();
+  if(sv&&sv.state&&sv.init){
+    level=sv.level;seed=sv.seed;Init=sv.init;S=sv.state;hist=sv.hist||[];
+    done=sv.done??(level>1?'1'.repeat(level-1):'');   // saves from before level tracking
+    settings={...settings,...(sv.settings||{})};applySettings();render();
+    if(won(S)) newLevel(level+1); else if(!movesLeft(S)) setTimeout(showStuck,300);
+  } else {applySettings();newLevel(1);}
+  if(/[?&]3d\b/.test(location.search)) settings.board3d=true;   // e.g. classic.html?3d
+  if(/[?&]flat\b/.test(location.search)) settings.board3d=false;
+  applyBoard();
+})();
+
+if('serviceWorker' in navigator&&(location.protocol==='https:'||location.hostname==='localhost')){
+  navigator.serviceWorker.register('sw.js').catch(()=>{});
+}
+</script>
+</body>
+</html>
