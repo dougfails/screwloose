@@ -104,7 +104,115 @@ const M3 = (() => {
     // A pile of boxes, different every level: boxes dropped onto a small floor, each its own
     // piece. Boxes in a pile only rest on what's under them (loose).
     { name: 'Boxes', loose: true, build: pileOfBoxes },
+    // ---- from here on they only turn up at random (levels 13+), between piles of boxes ----
+    // Layers go bottom to top; in each, rows go back to front (z) and characters left to right (x).
+    // household
+    { name: 'TV', layers: [
+      ['.sssss.', '.sssss.', '.......'],
+      ['...s...', '...s...', '.......'],
+      ['kkkkkkk', 'kkkkkkk', 'kkkkkkk'],
+      ['kkkkkkk', 'kkkkkkk', 'kIIIIIk'],
+      ['kkkkkkk', 'kkkkkkk', 'kIIIIIk'],
+      ['kkkkkkk', 'kkkkkkk', 'kIIIIIk'],
+      ['kkkkkkk', 'kkkkkkk', 'kkkkkkk']] },
+    { name: 'Bookshelf', layers: [
+      ['nnnnn', 'nnnnn'],
+      ['nnnnn', 'nRBGn'],
+      ['nnnnn', 'nRBGn'],
+      ['nnnnn', 'nnnnn'],
+      ['nnnnn', 'nYV.n'],
+      ['nnnnn', 'nYVOn'],
+      ['nnnnn', 'nnnnn']] },
+    { name: 'Couch', layers: [
+      ['bbbbbbb', 'bbbbbbb', 'bbbbbbb', 'bbbbbbb'],
+      ['bbbbbbb', 'bCCCCCb', 'bCCCCCb', 'bCCCCCb'],
+      ['bbbbbbb', 'bIIIIIb', 'b.....b', 'b.....b'],
+      ['bbbbbbb', '.IIIII.', '.......', '.......']] },
+    { name: 'Lamp', layers: [
+      ['.....', '.kkk.', '.kkk.', '.kkk.', '.....'],
+      ['.....', '.....', '..s..', '.....', '.....'],
+      ['.....', '.....', '..s..', '.....', '.....'],
+      ['.....', '.....', '..s..', '.....', '.....'],
+      ['aaaaa', 'aaaaa', 'aaaaa', 'aaaaa', 'aaaaa'],
+      ['.....', '.aaa.', '.aaa.', '.aaa.', '.....'],
+      ['.....', '.....', '..K..', '.....', '.....']], slope: { a: 'xz' } },
+    { name: 'Chair', layers: [
+      ['n..n', '....', '....', 'n..n'],
+      ['n..n', '....', '....', 'n..n'],
+      ['nnnn', 'nnnn', 'nnnn', 'nnnn'],
+      ['nnnn', 'RRRR', 'RRRR', 'RRRR'],
+      ['nnnn', '....', '....', '....'],
+      ['nnnn', '....', '....', '....']] },
+    { name: 'Mug', layers: [
+      ['.rrr...', 'rrrrr..', 'rrrrr..', 'rrrrr..', '.rrr...'],
+      ['.rrr...', 'rrrrr..', 'rrrrrEE', 'rrrrr..', '.rrr...'],
+      ['.rrr...', 'rrrrr..', 'rrrrr.E', 'rrrrr..', '.rrr...'],
+      ['.rrr...', 'rrrrr..', 'rrrrrEE', 'rrrrr..', '.rrr...'],
+      ['.rrr...', 'rNNNr..', 'rNNNr..', 'rNNNr..', '.rrr...']] },
+    // animals
+    { name: 'Cat', layers: [
+      ['.....', '.....', '.O.O.', '.....', '.O.O.', '.....', '.....'],
+      ['.....', '.ooo.', '.ooo.', '.ooo.', '.ooo.', '.....', '.....'],
+      ['..O..', '.ooo.', '.ooo.', '.ooo.', '.ooo.', '.ooo.', '.ooo.'],
+      ['..O..', '.....', '.....', '.....', '.ooo.', '.ooo.', '.oFo.'],
+      ['..O..', '.....', '.....', '.....', '.ooo.', '.ooo.', '.KoK.'],
+      ['.....', '.....', '.....', '.....', '.O.O.', '.....', '.....']] },
+    { name: 'Dog', layers: [
+      ['.....', '.N.N.', '.....', '.....', '.N.N.', '.....', '.....', '.....'],
+      ['.....', '.www.', '.www.', '.www.', '.www.', '.....', '.....', '.....'],
+      ['..W..', '.www.', '.www.', '.www.', '.www.', '.www.', '.....', '.....'],
+      ['..W..', '.....', '.....', '.....', 'NwwwN', '.www.', '.www.', '.CCC.'],
+      ['.....', '.....', '.....', '.....', 'NwwwN', '.www.', '.KwK.', '..K..'],
+      ['.....', '.....', '.....', '.....', '.www.', '.www.', '.www.', '.....']] },
+    { name: 'Fish', layers: [
+      ['.........', '....oo...', '.........'],
+      ['...oEoo..', 'T..oEooo.', '...oEoo..'],
+      ['..ooEooo.', 'TTooEoooo', '..ooEooo.'],
+      ['...oEoK..', 'T..oEooo.', '...oEoK..'],
+      ['.........', '....YY...', '.........']] },
+    { name: 'Turtle', layers: [
+      ['.......', '.L...L.', '.......', '.......', '.......', '.L...L.', '.......'],
+      ['...L...', '.ggggg.', '.ggggg.', '.ggggg.', '.ggggg.', '.ggggg.', '...L...'],
+      ['.......', '.ggggg.', '.ggggg.', '.ggggg.', '.ggggg.', '.ggggg.', '...L...'],
+      ['.......', '.......', '..ggg..', '..ggg..', '..ggg..', '.......', '.......']], slope: { g: 'xz' } },
+    { name: 'Bunny', layers: [
+      ['.....', '.eee.', '.eee.', '.eee.', '.....'],
+      ['..E..', '.eee.', '.eee.', '.eee.', '.....'],
+      ['.....', '.eee.', '.eee.', '.eee.', '.....'],
+      ['.....', '.....', '.eee.', '.ePe.', '.....'],
+      ['.....', '.....', '.eee.', '.KeK.', '.....'],
+      ['.....', '.....', '.P.P.', '.....', '.....'],
+      ['.....', '.....', '.P.P.', '.....', '.....']] },
+    // a ball: a 7-block sphere with black patches (built in code, see ballLayers)
+    { name: 'Ball', layers: ballLayers() },
   ];
+  function ballLayers() {
+    const R = 3.3, layers = [];
+    // a black patch round each of the six "poles" (surface blocks pointing that way)
+    const patch = (x, y, z, d) => d > R - 1.2 && Math.max(Math.abs(x - 3), Math.abs(y - 3), Math.abs(z - 3)) / d > .93;
+    for (let y = 0; y < 7; y++) {
+      const rows = [];
+      for (let z = 0; z < 7; z++) {
+        let r = '';
+        for (let x = 0; x < 7; x++) {
+          const d = Math.hypot(x - 3, y - 3, z - 3);
+          r += d > R ? '.' : patch(x, y, z, d) ? 'K' : 'e';
+        }
+        rows.push(r);
+      }
+      layers.push(rows);
+    }
+    return layers;
+  }
+  // Levels 1–12 meet the first twelve models in order. After that, 2 levels in 5 are a pile of
+  // boxes (plain, so the real objects feel special) and the rest a random object (never the Crate).
+  const INTRO = 12, BOXES = MODELS.find(m => m.name === 'Boxes');
+  const OBJECTS = MODELS.filter(m => m.name !== 'Crate' && m !== BOXES);
+  function pickModel(L, seed) {
+    if (L <= INTRO) return MODELS[L - 1];
+    const r = mulberry32((seed ^ 0x5bd1e995) >>> 0);
+    return r() < .4 ? BOXES : OBJECTS[Math.floor(r() * OBJECTS.length)];
+  }
   function pileOfBoxes(rng, want) {
     const X = 5, Z = 4, H = 5, LET = 'WAOYBGRTVFCI';
     const grid = new Map(), hm = new Array(X * Z).fill(0), n = Math.max(3, Math.min(14, want));
@@ -348,7 +456,7 @@ const M3 = (() => {
   function levelParams(L, seed = 0) {
     const screws = Math.min(54, 9 + 3 * Math.floor((L - 1) * .8));
     return {
-      model: L <= MODELS.length ? MODELS[L - 1] : MODELS[1 + (seed >>> 0) % (MODELS.length - 1)],
+      model: pickModel(L, seed),
       screws,
       pieces: Math.max(2, Math.min(14, Math.round(screws / 4))),   // pieces in all, hand-made chunks included
       plates: Math.min(14, 1 + Math.floor(L / 2)),
@@ -568,7 +676,7 @@ const M3 = (() => {
   }
 
   // GEN: bump when generate() changes, so a saved half-played level from an older version is restarted.
-  const GEN = 3;
+  const GEN = 4;
   return { GEN, BOX_SIZE, ACTIVE_BOXES, BASE_TRAY, NUM_COLORS, T, MODELS, levelParams, buildModel, holds, restsOn, generate, startState, clone,
     available, availableList, fallen, target, place, settle, step, won, movesLeft, solve, witnessNeed, greedyNeed };
 })();

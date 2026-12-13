@@ -18,7 +18,8 @@
   const HEAD_R = 0.46 * HEAD;
   // Model colours by letter (core3d.js MODELS; uppercase chunks use the same letter).
   const BODY_COLORS = { w: '#d9a066', c: '#f3e7d3', r: '#d65a4a', y: '#ffd23f', o: '#ff8c1a', b: '#5b8def', g: '#4fbf7a',
-    s: '#b7c0cc', a: '#f0b54a', e: '#f4f6fa', k: '#3b3f47', n: '#8a5a3b', q: '#b5523b', i: '#9fd8f0', t: '#3fb8af', v: '#8e6cc8', f: '#e0614f' };
+    s: '#b7c0cc', a: '#f0b54a', e: '#f4f6fa', k: '#3b3f47', n: '#8a5a3b', q: '#b5523b', i: '#9fd8f0', t: '#3fb8af', v: '#8e6cc8', f: '#e0614f',
+    l: '#9bd85a', p: '#f29bb8' };
   const PLATE_COLORS = ['#eef2f7', '#a8dcd1', '#f6c89f', '#c9b8e8', '#bfe3a6'];
   // Peek: holding a finger on a piece or plate makes it see-through (drawn last, no depth
   // writes) so you can see the screws hidden under it. It stays on while you turn or pinch the
