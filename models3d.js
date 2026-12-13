@@ -21,7 +21,8 @@
     s: '#b7c0cc', a: '#f0b54a', e: '#f4f6fa', k: '#3b3f47', n: '#8a5a3b', q: '#b5523b', i: '#9fd8f0', t: '#3fb8af', v: '#8e6cc8', f: '#e0614f' };
   const PLATE_COLORS = ['#eef2f7', '#a8dcd1', '#f6c89f', '#c9b8e8', '#bfe3a6'];
   // Peek: holding a finger on a piece or plate makes it see-through (drawn last, no depth
-  // writes) so you can see the screws hidden under it, until you let go or start dragging.
+  // writes) so you can see the screws hidden under it. It stays on while you turn or pinch the
+  // model, and ends only when every finger is lifted (or the piece falls).
   const PEEK = 0.3;
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
   const easeInOut = t => t < .5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2;
@@ -47,7 +48,8 @@
 
     // ---------- shared assets ----------
     const tile = tileTexture();
-    const bodyMat = new THREE.MeshLambertMaterial({ map: tile, vertexColors: true });
+    const SHEEN = { shininess: 26, specular: 0x1e1e1e };   // a soft plastic shine
+    const bodyMat = new THREE.MeshPhongMaterial({ map: tile, vertexColors: true, ...SHEEN });
     const headPlain = buildHead(false), headSlotted = buildHead(true), shankGeo = buildShank();
     const headMat = new THREE.MeshPhongMaterial({ color: 0xffffff, vertexColors: true, shininess: 80, specular: 0x666666 });
     const shankMat = new THREE.MeshPhongMaterial({ color: 0xbfc6d0, shininess: 90, specular: 0x888888 });
@@ -65,6 +67,7 @@
     let lv = null, body = null, bodyHoles = null, plates = [], screws = [], radius = 3, zoom = 1;
     let partDown = [], wasBlocked = [], wasFlat = [], peeking = -1;
     const view = { yaw: 35, pitch: 28 };
+    let pop = 1, spin = 0, intro = null;   // level-start pop-in
     const vel = { yaw: 0, pitch: 0 };
 
     function setLevel(level) {
@@ -88,9 +91,9 @@
       // pieces and plates: one mesh each (they fall separately), with holes where their screws go in
       plates = lv.parts.map((p, i) => {
         const chunk = p.kind === 'chunk';
-        const mat = chunk ? new THREE.MeshLambertMaterial({ map: tile, vertexColors: true, transparent: true, opacity: 1 })
-          : new THREE.MeshLambertMaterial({ map: tile, color: PLATE_COLORS[i % PLATE_COLORS.length], transparent: true, opacity: 1 });
-        const mesh = new THREE.Mesh(chunk ? buildChunk(lv.model, p.chunk) : new THREE.BoxGeometry(...p.size), mat);
+        const mat = chunk ? new THREE.MeshPhongMaterial({ map: tile, vertexColors: true, transparent: true, opacity: 1, ...SHEEN })
+          : new THREE.MeshPhongMaterial({ map: tile, color: PLATE_COLORS[i % PLATE_COLORS.length], transparent: true, opacity: 1, ...SHEEN });
+        const mesh = new THREE.Mesh(chunk ? buildChunk(lv.model, p.chunk) : plateMesh(p.size), mat);
         mesh.position.set(...p.center);
         // which way it falls away: off the face for a plate, out from the middle for a chunk
         const out = chunk ? new THREE.Vector3(...p.center).setY(p.center[1] * .3) : new THREE.Vector3(...p.n);
@@ -113,6 +116,8 @@
       wasFlat = lv.screws.map(() => false);
       radius = lv.model.radius;
       view.yaw = 35; view.pitch = 28; zoom = 1;
+      if (intro) stopAnim(intro);
+      intro = animate(520, e => { const k = easeOutBack(e); pop = .55 + .45 * k; spin = -50 * (1 - easeOut(e)); }, () => { intro = null; pop = 1; spin = 0; });
       fit(); kick();
     }
 
@@ -142,10 +147,19 @@
     }
 
     function dropPlate(i) {
-      if (i === peeking) peek(-1);
       const pl = plates[i], m = pl.mesh;
+      if (i === peeking) peeking = -1;
+      if (pl.peekAnim) { stopAnim(pl.peekAnim); pl.peekAnim = null; }
       scene.attach(m);   // keep its world position, then fall in world space
       const nW = pl.out.clone().applyQuaternion(group.quaternion);
+      // a short wobble as it comes loose, then it drops
+      const wAxis = new THREE.Vector3(0, 1, 0).cross(nW); if (wAxis.lengthSq() < .01) wAxis.set(1, 0, 0); wAxis.normalize();
+      const wp0 = m.position.clone(), wq0 = m.quaternion.clone(), wq = new THREE.Quaternion();
+      pl.fall = animate(170, e => {
+        m.quaternion.copy(wq0).premultiply(wq.setFromAxisAngle(wAxis, Math.sin(e * Math.PI * 3) * .09 * (1 - e)));
+        m.position.copy(wp0).addScaledVector(nW, .08 * Math.sin(e * Math.PI));
+      }, () => { m.quaternion.copy(wq0); m.position.copy(wp0); fall(); });
+      function fall() {
       const v = nW.multiplyScalar(pl.chunk ? 2.2 : 3).add(new THREE.Vector3(0, pl.chunk ? 1.8 : 2.5, 0));
       const axis = new THREE.Vector3(Math.random() - .5, Math.random() - .5, Math.random() - .5).normalize();
       const p0 = m.position.clone(), q0 = m.quaternion.clone(), spin = new THREE.Quaternion();
@@ -155,20 +169,29 @@
         m.quaternion.copy(q0).premultiply(spin.setFromAxisAngle(axis, e * (pl.chunk ? 2.5 : 5)));
         fade(pl, e < .6 ? 1 : 1 - (e - .6) / .4);
       }, () => { m.visible = false; pl.fall = null; });
+      }
     }
     function restorePlate(i) {
       const pl = plates[i], m = pl.mesh;
-      if (pl.fall) { anims.splice(anims.indexOf(pl.fall), 1); pl.fall = null; }
+      if (pl.fall) { stopAnim(pl.fall); pl.fall = null; }
+      if (pl.peekAnim) { stopAnim(pl.peekAnim); pl.peekAnim = null; }
+      m.material.depthWrite = true; m.renderOrder = 0;
       group.add(m);
       m.position.copy(pl.home); m.quaternion.identity(); fade(pl, 1); m.visible = true;
     }
     function fade(pl, f) { pl.mesh.material.opacity = f; }
     // see through part k while a finger is on it (-1: nothing)
+    function stopAnim(a) { const j = anims.indexOf(a); if (j >= 0) anims.splice(j, 1); }
     function peek(k) {
       if (k === peeking) return;
-      const set = (i, on) => {
-        const m = plates[i].mesh;
-        m.material.opacity = on ? PEEK : 1; m.material.depthWrite = !on; m.renderOrder = on ? 2 : 0;
+      const set = (i, on) => {   // a quick fade, so it never blinks
+        const pl = plates[i], m = pl.mesh, o0 = m.material.opacity, o1 = on ? PEEK : 1;
+        if (pl.peekAnim) stopAnim(pl.peekAnim);
+        if (on) { m.material.depthWrite = false; m.renderOrder = 2; }
+        pl.peekAnim = animate(on ? 110 : 160, e => { m.material.opacity = o0 + (o1 - o0) * easeOut(e); }, () => {
+          pl.peekAnim = null;
+          if (!on) { m.material.depthWrite = true; m.renderOrder = 0; }
+        });
       };
       if (peeking >= 0 && !partDown[peeking]) set(peeking, false);
       peeking = k >= 0 && !partDown[k] ? k : -1;
@@ -213,7 +236,8 @@
       return out.compose(v3, q, sc3);
     }
     function draw() {
-      group.rotation.set(view.pitch * D2R, view.yaw * D2R, 0, 'XYZ');
+      group.rotation.set(view.pitch * D2R, (view.yaw + spin) * D2R, 0, 'XYZ');
+      group.scale.setScalar(pop);
       group.updateMatrixWorld();
       const useGlyphs = glyphOn();
       heads.geometry = useGlyphs ? headPlain : headSlotted;
@@ -316,7 +340,7 @@
         // a finger on a piece (not on a screw you could take) lets you see through it
         if (lv && pickAt(e.clientX, e.clientY) === null) peek(partAt(e.clientX, e.clientY));
       }
-      if (pts.size === 2) { const [a, b] = [...pts.values()]; pinch0 = Math.hypot(a.x - b.x, a.y - b.y); zoom0 = zoom; dragging = true; peek(-1); }
+      if (pts.size === 2) { const [a, b] = [...pts.values()]; pinch0 = Math.hypot(a.x - b.x, a.y - b.y); zoom0 = zoom; dragging = true; }
     };
     const onMove = e => {
       if (!pts.has(e.pointerId)) return;
@@ -327,7 +351,7 @@
         return;
       }
       if (!downAt) return;
-      if (!dragging && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) > 9) { dragging = true; peek(-1); }
+      if (!dragging && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) > 9) dragging = true;
       if (dragging) {
         const dx = e.clientX - last.x, dy = e.clientY - last.y;
         vel.yaw = dx * .55; vel.pitch = dy * .45;
@@ -379,6 +403,7 @@
 
     return {
       setLevel, lift, hint, destroy, snapshot, peek,
+      peeking: () => peeking,   // for tests
       render(S) { curState = S; render(S); },
       // for tests/automation: screen position of screw i, and whether it's tappable from here
       screenPos(i) { draw(); return Object.assign(toPx(worldOf(i)), { tappable: facing(i) >= .12 && visible(i) }); },
@@ -394,57 +419,139 @@
     const ch = model.chunks[k];
     return voxelMesh(ch.voxels.map(j => model.voxels[j]), ch.center, .965);
   }
-  // Voxels to one mesh: cubes, and wedges (v.slope = the direction index it slopes down toward).
-  // A face is left out only where a neighbour in the same mesh covers it with a full square.
+  // Voxels to one mesh: rounded cubes, and wedges (v.slope = the direction index it slopes down
+  // toward). A face is left out only where a neighbour in the same mesh covers it with a full square.
+  // Cubes are bevelled where they meet the outside: each outer edge gets a slanted strip whose normals
+  // run from one face's to the other's (so it shades like a rounded edge), and each outer corner a
+  // small triangle. Inside corners get a little baked shade (ambient occlusion) in the vertex colours.
   const DIRS = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
   const isFull = (v, d) => !(v.slope >= 0) || d === 3 || d === (v.slope ^ 1);
-  function voxelMesh(voxels, center, shrink) {
+  const BEVEL = 0.13;                       // of a voxel
+  const AO = [0.6, 0.75, 0.88, 1];          // vertex shade by how many neighbours crowd a corner
+  function meshBuilder() {
     const pos = [], nor = [], uv = [], col = [], idx = [];
-    const c = new THREE.Color();
-    const at = new Map(voxels.map(v => [v.p.join(','), v]));
-    // one flat polygon (corners in voxel-local units, -.5….5), wound to face outward along n
-    function poly(v, corners, n) {
+    // one flat polygon (corners are absolute positions before shrink), wound to face outward along n;
+    // ns: optional per-corner normals, shade: per-corner colour multipliers, uvs: per-corner uv
+    function poly(corners, n, rgb, { ns, shade, uvs } = {}) {
       const e1 = corners[1].map((x, k) => x - corners[0][k]), e2 = corners[2].map((x, k) => x - corners[0][k]);
       const cr = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
-      if (cr[0] * n[0] + cr[1] * n[1] + cr[2] * n[2] < 0) corners = corners.slice().reverse();
-      // texture axes: the two axes the face spreads along most
-      const a = [0, 1, 2].sort((p, q) => Math.abs(n[p]) - Math.abs(n[q]));
+      let order = corners.map((_, i) => i);
+      if (cr[0] * n[0] + cr[1] * n[1] + cr[2] * n[2] < 0) order.reverse();
+      // split a shaded quad along the brighter diagonal so the shading doesn't streak
+      if (shade && order.length === 4 && shade[order[0]] + shade[order[2]] < shade[order[1]] + shade[order[3]]) order = [1, 2, 3, 0].map(i => order[i]);
       const base = pos.length / 3;
-      for (const q of corners) {
-        pos.push(...q.map((x, k) => (v.p[k] + x - center[k]) * shrink));
-        nor.push(...n); uv.push(q[a[0]] + .5, q[a[1]] + .5); col.push(c.r, c.g, c.b);
+      for (const i of order) {
+        pos.push(...corners[i]); nor.push(...(ns ? ns[i] : n)); uv.push(...(uvs ? uvs[i] : [.5, .5]));
+        const k = shade ? shade[i] : 1; col.push(rgb.r * k, rgb.g * k, rgb.b * k);
       }
-      for (let t = 1; t + 1 < corners.length; t++) idx.push(base, base + t, base + t + 1);
+      for (let t = 1; t + 1 < order.length; t++) idx.push(base, base + t, base + t + 1);
     }
-    const hidden = (v, d) => { const w = at.get(v.p.map((x, k) => x + DIRS[d][k]).join(',')); return !!w && isFull(w, d ^ 1); };
+    function geometry() {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+      g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+      g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+      g.setIndex(idx);
+      return g;
+    }
+    return { poly, geometry };
+  }
+  // A cuboid at `at` with half-extents H. has(off): is there a neighbour in direction off (an [x,y,z]
+  // of -1/0/1)? Faces toward a neighbour are skipped by the caller's rule (skip(d)); edges and corners
+  // are bevelled by B only where there's nothing beside them. map(q): position for local point q.
+  function roundedCuboid(mb, H, B, has, skip, rgb, map, ao) {
+    const unit = (a, s) => { const o = [0, 0, 0]; o[a] = s; return o; };
+    const open = (a, s) => !has(unit(a, s));             // nothing beside this side
+    const P = q => map(q);
+    const uvOf = (q, u, w) => [q[u] / (2 * H[u]) + .5, q[w] / (2 * H[w]) + .5];
+    // faces (inset where the edge beside them is bevelled)
+    DIRS.forEach((n, d) => {
+      if (skip(d)) return;
+      const a = n.findIndex(x => x), sa = n[a], u = (a + 1) % 3, w = (a + 2) % 3;
+      const cs = [], sh = [], uvs = [];
+      for (const [su, sw] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+        const q = [0, 0, 0];
+        q[a] = sa * H[a];
+        q[u] = su * (H[u] - (open(a, sa) && open(u, su) ? B : 0));
+        q[w] = sw * (H[w] - (open(a, sa) && open(w, sw) ? B : 0));
+        cs.push(P(q)); uvs.push(uvOf(q, u, w));
+        if (ao) {   // neighbours in the layer in front of this face crowd its corner
+          const f = (ou, ow) => { const o = [0, 0, 0]; o[a] = sa; o[u] = ou; o[w] = ow; return has(o) ? 1 : 0; };
+          const s1 = f(su, 0), s2 = f(0, sw), c = f(su, sw);
+          sh.push(AO[s1 && s2 ? 0 : 3 - (s1 + s2 + c)]);
+        }
+      }
+      mb.poly(cs, n, rgb, { shade: ao ? sh : null, uvs });
+    });
+    // edge strips (and end caps where a neighbour along the edge isn't bevelled the same way)
+    for (let a = 0; a < 3; a++) for (let b = a + 1; b < 3; b++) for (const sa of [-1, 1]) for (const sb of [-1, 1]) {
+      if (!open(a, sa) || !open(b, sb)) continue;
+      const t = 3 - a - b, na = unit(a, sa), nb = unit(b, sb);
+      const pt = (ka, kb, tv) => { const q = [0, 0, 0]; q[a] = sa * (H[a] - ka); q[b] = sb * (H[b] - kb); q[t] = tv; return q; };
+      const end = st => st * (H[t] - (open(t, st) ? B : 0));
+      const t0 = end(-1), t1 = end(1);
+      const mid = [na[0] + nb[0], na[1] + nb[1], na[2] + nb[2]];
+      mb.poly([P(pt(0, B, t0)), P(pt(0, B, t1)), P(pt(B, 0, t1)), P(pt(B, 0, t0))], mid, rgb, { ns: [na, na, nb, nb] });
+      for (const st of [-1, 1]) {
+        if (open(t, st)) continue;
+        const o = unit(t, st), oa = [...o], ob = [...o]; oa[a] = sa; ob[b] = sb;
+        if (has(oa) || has(ob) || !has(o) || has.wedge && has.wedge(o)) {   // the neighbour doesn't continue this bevel
+          const tv = st * H[t];
+          mb.poly([P(pt(0, B, tv)), P(pt(B, 0, tv)), P(pt(0, 0, tv))], unit(t, st), rgb);
+        }
+      }
+    }
+    // corner triangles
+    for (const sx of [-1, 1]) for (const sy of [-1, 1]) for (const sz of [-1, 1]) {
+      if (!open(0, sx) || !open(1, sy) || !open(2, sz)) continue;
+      const S = [sx, sy, sz], c = k => { const q = S.map((s, i) => s * (H[i] - (i === k ? 0 : B))); return q; };
+      mb.poly([P(c(0)), P(c(1)), P(c(2))], S, rgb, { ns: [unit(0, sx), unit(1, sy), unit(2, sz)] });
+    }
+  }
+  function voxelMesh(voxels, center, shrink) {
+    const mb = meshBuilder();
+    const c = new THREE.Color();
+    const key = p => p.join(',');
+    const at = new Map(voxels.map(v => [key(v.p), v]));
+    const nb = (v, o) => at.get(key(v.p.map((x, k) => x + o[k])));
+    const hidden = (v, d) => { const w = nb(v, DIRS[d]); return !!w && isFull(w, d ^ 1); };
     const square = d => {   // the four corners of cube face d
       const n = DIRS[d], a = n.findIndex(x => x), u = (a + 1) % 3, w = (a + 2) % 3, out = [];
       for (const [su, sw] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) { const q = [0, 0, 0]; q[a] = n[a] * .5; q[u] = su * .5; q[w] = sw * .5; out.push(q); }
       return out;
     };
+    const H = [.5, .5, .5];
     for (const v of voxels) {
       c.set(BODY_COLORS[v.ch] || '#cccccc');
-      if (!(v.slope >= 0)) { DIRS.forEach((n, d) => { if (!hidden(v, d)) poly(v, square(d), n); }); continue; }
+      const map = q => q.map((x, k) => (v.p[k] + x - center[k]) * shrink);
+      if (!(v.slope >= 0)) {
+        const has = o => !!nb(v, o);
+        has.wedge = o => { const w = nb(v, o); return !!w && w.slope >= 0; };
+        roundedCuboid(mb, H, BEVEL, has, d => hidden(v, d), c, map, true);
+        continue;
+      }
       // wedge: full bottom and back, a slope from the back top edge to the front bottom edge,
       // and two triangle sides
+      const poly = (cs, n) => mb.poly(cs.map(map), n, c, { uvs: cs.map(q => { const a = [0, 1, 2].sort((p, r) => Math.abs(n[p]) - Math.abs(n[r])); return [q[a[0]] + .5, q[a[1]] + .5]; }) });
       const s = DIRS[v.slope], sa = s[0] ? 0 : 2, ta = 2 - sa;   // slope axis, side axis
       const P = (sv, y, tv) => { const q = [0, 0, 0]; q[sa] = sv * .5 * (s[sa] || 1); q[1] = y * .5; q[ta] = tv * .5; return q; };
-      if (!hidden(v, 3)) poly(v, square(3), DIRS[3]);
-      if (!hidden(v, v.slope ^ 1)) poly(v, square(v.slope ^ 1), DIRS[v.slope ^ 1]);
+      if (!hidden(v, 3)) poly(square(3), DIRS[3]);
+      if (!hidden(v, v.slope ^ 1)) poly(square(v.slope ^ 1), DIRS[v.slope ^ 1]);
       const k = Math.SQRT1_2, sn = [s[0] * k, k, s[2] * k];
-      poly(v, [P(-1, 1, -1), P(-1, 1, 1), P(1, -1, 1), P(1, -1, -1)], sn);
+      poly([P(-1, 1, -1), P(-1, 1, 1), P(1, -1, 1), P(1, -1, -1)], sn);
       for (const tv of [-1, 1]) {
         const d = DIRS.findIndex(n => n[ta] === tv && !n[1] && !n[sa]);
-        if (!at.has(v.p.map((x, i) => x + DIRS[d][i]).join(','))) poly(v, [P(-1, -1, tv), P(1, -1, tv), P(-1, 1, tv)], DIRS[d]);
+        if (!nb(v, DIRS[d])) poly([P(-1, -1, tv), P(1, -1, tv), P(-1, 1, tv)], DIRS[d]);
       }
     }
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
-    g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
-    g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
-    g.setIndex(idx);
-    return g;
+    return mb.geometry();
+  }
+  // A plate: one rounded slab (no neighbours), centred on 0.
+  function plateMesh(size) {
+    const mb = meshBuilder(), H = size.map(x => x / 2), B = Math.min(.12, Math.min(...H) * .8);
+    roundedCuboid(mb, H, B, () => false, () => false, new THREE.Color(1, 1, 1), q => q, false);
+    return mb.geometry();
   }
   function buildHead(slotted) {
     const prof = [[0, 0], [.46, 0], [.475, .06], [.45, .15], [.38, .23], [.24, .29], [0, .305]].map(([x, y]) => new THREE.Vector2(x, y));
@@ -478,9 +585,9 @@
   function tileTexture() {
     const S = 128, cv = document.createElement('canvas'); cv.width = cv.height = S;
     const g = cv.getContext('2d');
-    g.fillStyle = '#9a9a9a'; g.fillRect(0, 0, S, S);
+    g.fillStyle = '#b2b2b2'; g.fillRect(0, 0, S, S);
     const rr = (x, y, w, h, r) => { g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r); g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath(); };
-    g.fillStyle = '#d6d6d6'; rr(3, 3, S - 6, S - 6, 16); g.fill();
+    g.fillStyle = '#e0e0e0'; rr(3, 3, S - 6, S - 6, 16); g.fill();
     const grad = g.createLinearGradient(0, 0, S, S);
     grad.addColorStop(0, '#ffffff'); grad.addColorStop(1, '#ececec');
     g.fillStyle = grad; rr(8, 8, S - 16, S - 16, 12); g.fill();

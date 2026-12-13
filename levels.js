@@ -23,9 +23,9 @@ const doneCount = done => (done || '').split('').filter(c => c === '1').length;
 function showLevelSelect({ current, done, open, close, go }) {
   if (!document.getElementById('ls-style')) {
     const st = document.createElement('style'); st.id = 'ls-style';
-    st.textContent = `.lsel{margin-top:12px;width:100%;padding:10px;border-radius:12px;border:0;background:rgba(255,255,255,.1);color:var(--text);font:600 15px inherit;-webkit-appearance:none;appearance:none;text-align:center}
+    st.textContent = `.lsel{margin-top:12px;width:100%;padding:10px;border-radius:12px;border:0;background:var(--ghost,rgba(255,255,255,.1));color:var(--text);font:600 15px inherit;-webkit-appearance:none;appearance:none;text-align:center}
 .lgrid{display:grid;grid-template-columns:repeat(10,1fr);gap:4px;margin-top:10px}
-.lgrid button{aspect-ratio:1;border:0;border-radius:7px;background:rgba(255,255,255,.08);color:var(--text);font:700 11px ui-rounded,-apple-system,sans-serif;padding:0;min-width:0}
+.lgrid button{aspect-ratio:1;border:0;border-radius:7px;background:var(--ghost,rgba(255,255,255,.08));color:var(--text);font:700 11px ui-rounded,-apple-system,sans-serif;padding:0;min-width:0}
 .lgrid button.d{background:rgba(70,167,88,.6)}
 .lgrid button.cur{box-shadow:0 0 0 2px var(--accent) inset;color:var(--accent)}
 .lgrid button:active{transform:scale(.9)}`;

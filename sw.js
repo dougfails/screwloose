@@ -1,8 +1,8 @@
 // Offline support. Serves the cached copy instantly, then refreshes the cache in the
 // background when online, so an update shows up on the launch after you publish it.
 // Bump CACHE when you add or rename files in FILES.
-const CACHE = 'screwloose-v9';
-const FILES = ['./', './index.html', './classic.html', './models.html', './levels.js', './levels2d.js', './core3d.js', './models3d.js',
+const CACHE = 'screwloose-v10';
+const FILES = ['./', './index.html', './classic.html', './models.html', './levels.js', './theme.js', './levels2d.js', './core3d.js', './models3d.js',
   './board3d.js', './vendor/three/three.classic.min.js', './manifest.webmanifest', './icon-180.png', './icon-512.png'];
 
 self.addEventListener('install', e => {
