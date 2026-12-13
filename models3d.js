@@ -32,7 +32,10 @@
   window.createModelBoard = function (host, { colors, glyphs, glyphOn, onPick, onBadTap, onLost }) {
     const canvas = document.createElement('canvas');
     const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: 'low-power' });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    // Resolution: at most 2x, and drops to 1.5x for the rest of the session if frames run slow
+    // while the model moves (see frame()).
+    let pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+    renderer.setPixelRatio(pixelRatio);
     host.innerHTML = '';
     host.appendChild(canvas);
 
@@ -48,8 +51,9 @@
 
     // ---------- shared assets ----------
     const tile = tileTexture();
-    const SHEEN = { shininess: 26, specular: 0x1e1e1e };   // a soft plastic shine
-    const bodyMat = new THREE.MeshPhongMaterial({ map: tile, vertexColors: true, ...SHEEN });
+    // Lambert (no specular) is the cheapest lit material; the bevels and baked corner shade
+    // give the rounded look.
+    const bodyMat = new THREE.MeshLambertMaterial({ map: tile, vertexColors: true });
     const headPlain = buildHead(false), headSlotted = buildHead(true), shankGeo = buildShank();
     const headMat = new THREE.MeshPhongMaterial({ color: 0xffffff, vertexColors: true, shininess: 80, specular: 0x666666 });
     const shankMat = new THREE.MeshPhongMaterial({ color: 0xbfc6d0, shininess: 90, specular: 0x888888 });
@@ -91,8 +95,10 @@
       // pieces and plates: one mesh each (they fall separately), with holes where their screws go in
       plates = lv.parts.map((p, i) => {
         const chunk = p.kind === 'chunk';
-        const mat = chunk ? new THREE.MeshPhongMaterial({ map: tile, vertexColors: true, transparent: true, opacity: 1, ...SHEEN })
-          : new THREE.MeshPhongMaterial({ map: tile, color: PLATE_COLORS[i % PLATE_COLORS.length], transparent: true, opacity: 1, ...SHEEN });
+        // solid (opaque) normally: cheaper to draw. seeThrough() switches blending on only while a
+        // piece is faded (peek) or falling.
+        const mat = chunk ? new THREE.MeshLambertMaterial({ map: tile, vertexColors: true })
+          : new THREE.MeshLambertMaterial({ map: tile, color: PLATE_COLORS[i % PLATE_COLORS.length] });
         const mesh = new THREE.Mesh(chunk ? buildChunk(lv.model, p.chunk) : plateMesh(p.size), mat);
         mesh.position.set(...p.center);
         // which way it falls away: off the face for a plate, out from the middle for a chunk
@@ -150,6 +156,7 @@
       const pl = plates[i], m = pl.mesh;
       if (i === peeking) peeking = -1;
       if (pl.peekAnim) { stopAnim(pl.peekAnim); pl.peekAnim = null; }
+      seeThrough(m, true);   // it fades as it falls
       scene.attach(m);   // keep its world position, then fall in world space
       const nW = pl.out.clone().applyQuaternion(group.quaternion);
       // a short wobble as it comes loose, then it drops
@@ -175,11 +182,12 @@
       const pl = plates[i], m = pl.mesh;
       if (pl.fall) { stopAnim(pl.fall); pl.fall = null; }
       if (pl.peekAnim) { stopAnim(pl.peekAnim); pl.peekAnim = null; }
-      m.material.depthWrite = true; m.renderOrder = 0;
+      m.material.depthWrite = true; m.renderOrder = 0; seeThrough(m, false);
       group.add(m);
       m.position.copy(pl.home); m.quaternion.identity(); fade(pl, 1); m.visible = true;
     }
     function fade(pl, f) { pl.mesh.material.opacity = f; }
+    function seeThrough(m, on) { if (m.material.transparent !== on) { m.material.transparent = on; m.material.needsUpdate = true; } }
     // see through part k while a finger is on it (-1: nothing)
     function stopAnim(a) { const j = anims.indexOf(a); if (j >= 0) anims.splice(j, 1); }
     function peek(k) {
@@ -187,10 +195,10 @@
       const set = (i, on) => {   // a quick fade, so it never blinks
         const pl = plates[i], m = pl.mesh, o0 = m.material.opacity, o1 = on ? PEEK : 1;
         if (pl.peekAnim) stopAnim(pl.peekAnim);
-        if (on) { m.material.depthWrite = false; m.renderOrder = 2; }
+        if (on) { seeThrough(m, true); m.material.depthWrite = false; m.renderOrder = 2; }
         pl.peekAnim = animate(on ? 110 : 160, e => { m.material.opacity = o0 + (o1 - o0) * easeOut(e); }, () => {
           pl.peekAnim = null;
-          if (!on) { m.material.depthWrite = true; m.renderOrder = 0; }
+          if (!on) { m.material.depthWrite = true; m.renderOrder = 0; seeThrough(m, false); }
         });
       };
       if (peeking >= 0 && !partDown[peeking]) set(peeking, false);
@@ -210,8 +218,19 @@
     let raf = 0, anims = [];
     const kick = () => { if (!raf) raf = requestAnimationFrame(frame); };
     function animate(dur, fn, done) { const a = { dur, fn, done, t0: null }; anims.push(a); kick(); return a; }
+    let lastT = 0, slow = 0, fast = 0;
     function frame(now) {
       raf = 0;
+      // A phone that can't keep up while things move draws at 1.5x from then on (much less work,
+      // hardly visible). Needs ~1.5 s of mostly slow frames (>24 ms, under ~40 fps) to switch.
+      const dt = now - lastT; lastT = now;
+      if (dt > 0 && dt < 100 && pixelRatio > 1.5) {
+        if (dt > 24) slow++; else fast++;
+        if (slow + fast >= 60) {
+          if (slow > 40) { pixelRatio = 1.5; renderer.setPixelRatio(pixelRatio); resize(); }
+          slow = fast = 0;
+        }
+      }
       for (const a of anims.slice()) {
         if (a.t0 === null) a.t0 = now;
         const e = Math.min(1, (now - a.t0) / a.dur);
@@ -395,12 +414,13 @@
     const onContextLost = e => { e.preventDefault(); onLost && onLost(); };
     canvas.addEventListener('webglcontextlost', onContextLost);
 
-    const ro = new ResizeObserver(() => {
+    function resize() {
       const w = host.clientWidth, h = host.clientHeight;
       if (!w || !h) return;
       renderer.setSize(w, h, false);
       camera.aspect = w / h; fit(); kick();
-    });
+    }
+    const ro = new ResizeObserver(resize);
     ro.observe(host);
 
     function destroy() {
