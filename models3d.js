@@ -302,7 +302,8 @@
 
     // ---------- input: tap a screw; drag to rotate (with momentum); pinch to zoom ----------
     const pts = new Map();
-    let dragging = false, downAt = null, last = null, pinch0 = 0, zoom0 = 1;
+    let dragging = false, downAt = null, last = null, pinch0 = 0, zoom0 = 1, holdTimer = 0, heldPeek = false;
+    const HOLD_MS = 260;
     function pickAt(x, y) {
       const cands = [];
       for (let i = 0; i < screws.length; i++) {
@@ -337,10 +338,22 @@
       try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
       if (pts.size === 1) {
         downAt = { x: e.clientX, y: e.clientY, t: performance.now() }; last = { x: e.clientX, y: e.clientY }; dragging = false; vel.yaw = vel.pitch = 0;
-        // a finger on a piece (not on a screw you could take) lets you see through it
-        if (lv && pickAt(e.clientX, e.clientY) === null) peek(partAt(e.clientX, e.clientY));
+        // a finger on a piece lets you see through it: at once if it isn't on a screw you could
+        // take, otherwise after a short hold (and then letting go doesn't take the screw)
+        heldPeek = false; clearTimeout(holdTimer);
+        if (lv) {
+          if (pickAt(e.clientX, e.clientY) === null) peek(partAt(e.clientX, e.clientY));
+          else {
+            const x = e.clientX, y = e.clientY;
+            holdTimer = setTimeout(() => {
+              if (!downAt || dragging || pts.size !== 1) return;
+              const k = partAt(x, y);
+              if (k >= 0) { heldPeek = true; peek(k); }
+            }, HOLD_MS);
+          }
+        }
       }
-      if (pts.size === 2) { const [a, b] = [...pts.values()]; pinch0 = Math.hypot(a.x - b.x, a.y - b.y); zoom0 = zoom; dragging = true; }
+      if (pts.size === 2) { clearTimeout(holdTimer); const [a, b] = [...pts.values()]; pinch0 = Math.hypot(a.x - b.x, a.y - b.y); zoom0 = zoom; dragging = true; }
     };
     const onMove = e => {
       if (!pts.has(e.pointerId)) return;
@@ -351,7 +364,7 @@
         return;
       }
       if (!downAt) return;
-      if (!dragging && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) > 9) dragging = true;
+      if (!dragging && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) > 9) { dragging = true; clearTimeout(holdTimer); }
       if (dragging) {
         const dx = e.clientX - last.x, dy = e.clientY - last.y;
         vel.yaw = dx * .55; vel.pitch = dy * .45;
@@ -364,9 +377,9 @@
       if (!pts.has(e.pointerId)) return;
       pts.delete(e.pointerId);
       if (pts.size) return;
-      peek(-1);
+      peek(-1); clearTimeout(holdTimer);
       const wasDrag = dragging; dragging = false;
-      if (wasDrag) { kick(); downAt = null; return; }
+      if (wasDrag || heldPeek) { heldPeek = false; kick(); downAt = null; return; }   // a look, not a tap
       vel.yaw = vel.pitch = 0;
       if (downAt && lv) {
         const i = pickAt(e.clientX, e.clientY);
@@ -374,7 +387,7 @@
       }
       downAt = null;
     };
-    const onCancel = e => { pts.delete(e.pointerId); if (!pts.size) { dragging = false; downAt = null; peek(-1); kick(); } };
+    const onCancel = e => { pts.delete(e.pointerId); if (!pts.size) { dragging = false; downAt = null; heldPeek = false; clearTimeout(holdTimer); peek(-1); kick(); } };
     canvas.addEventListener('pointerdown', onDown);
     canvas.addEventListener('pointermove', onMove);
     canvas.addEventListener('pointerup', onUp);
@@ -391,7 +404,7 @@
     ro.observe(host);
 
     function destroy() {
-      cancelAnimationFrame(raf); raf = 0; anims = [];
+      cancelAnimationFrame(raf); raf = 0; anims = []; clearTimeout(holdTimer);
       ro.disconnect();
       canvas.removeEventListener('webglcontextlost', onContextLost);
       scene.traverse(o => { if (o.geometry) o.geometry.dispose(); if (o.material && o.material !== bodyMat) o.material.dispose(); });

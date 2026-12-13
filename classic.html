@@ -387,10 +387,22 @@ let AC=null;
 function applyAudioSession(){
   try{if(navigator.audioSession) navigator.audioSession.type=settings.sound&&settings.silentSound?'playback':'ambient';}catch(e){}
 }
-function unlockAudio(){applyAudioSession();
+// iOS stops web audio when the phone locks or the app goes to the background, and the context
+// often stays 'interrupted' (or silently dead) after coming back. So after any trip to the
+// background, the next tap throws the old context away and starts a fresh one (a tap is needed:
+// iOS only starts audio from a user gesture). Any tap anywhere re-arms sound.
+let audioStale=false;
+function unlockAudio(){
+  applyAudioSession();
+  if(AC&&(audioStale||AC.state==='interrupted'||AC.state==='closed')){try{AC.close();}catch(e){} AC=null;}
+  audioStale=false;
   if(!AC){try{AC=new (window.AudioContext||window.webkitAudioContext)();}catch(e){}}
-  if(AC&&AC.state==='suspended') AC.resume();
+  if(AC&&AC.state!=='running'){try{const p=AC.resume();if(p&&p.catch)p.catch(()=>{});}catch(e){}}
 }
+document.addEventListener('visibilitychange',()=>{if(document.hidden) audioStale=true;});
+window.addEventListener('pagehide',()=>{audioStale=true;});
+document.addEventListener('pointerdown',()=>{if(audioStale||(AC&&AC.state!=='running')) unlockAudio();},true);
+document.addEventListener('touchend',()=>{if(audioStale||(AC&&AC.state!=='running')) unlockAudio();},true);
 function tone(f,d,type='triangle',v=.12,when=0){
   const t=AC.currentTime+when,o=AC.createOscillator(),g=AC.createGain();
   o.type=type;o.frequency.setValueAtTime(f,t);g.gain.setValueAtTime(v,t);g.gain.exponentialRampToValueAtTime(.001,t+d);
