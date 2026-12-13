@@ -168,7 +168,7 @@ function render(enter=[]){
   $('#level').textContent='Level '+level;
   const left=S.gone.length-S.gone.reduce((a,b)=>a+b,0);
   $('#model').textContent=LV.model.name+' · '+left+' screw'+(left===1?'':'s')+' left';
-  $('#tip').textContent=level<=2?'Tap a screw to unscrew it. Drag to turn, pinch to zoom. Pieces fall off when their last screw is out — faded blocks show the screws hidden under them.':'';
+  $('#tip').textContent=level<=2?'Tap a screw to unscrew it. Drag to turn, pinch to zoom. Hold a finger on a piece to see the screws under it. Pieces fall off when their last screw is out.':'';
   boxesEl.innerHTML=S.boxes.map((b,i)=>{
     if(!b) return '<div class="box empty"></div>';
     let h=''; for(let k=0;k<BOX_SIZE;k++) h+=`<div class="hole">${k<b.n?screwHTML(b.c):''}</div>`;

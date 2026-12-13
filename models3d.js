@@ -20,9 +20,9 @@
   const BODY_COLORS = { w: '#d9a066', c: '#f3e7d3', r: '#d65a4a', y: '#ffd23f', o: '#ff8c1a', b: '#5b8def', g: '#4fbf7a',
     s: '#b7c0cc', a: '#f0b54a', e: '#f4f6fa', k: '#3b3f47', n: '#8a5a3b', q: '#b5523b', i: '#9fd8f0', t: '#3fb8af', v: '#8e6cc8', f: '#e0614f' };
   const PLATE_COLORS = ['#eef2f7', '#a8dcd1', '#f6c89f', '#c9b8e8', '#bfe3a6'];
-  // See-through: the blocks (and plates) with a screw underneath are drawn faded, so you can
-  // see what's hidden and its colour. They're drawn last (renderOrder) without writing depth.
-  const GHOST_BLOCK = 0.36, GHOST_PLATE = 0.5;
+  // Peek: holding a finger on a piece or plate makes it see-through (drawn last, no depth
+  // writes) so you can see the screws hidden under it, until you let go or start dragging.
+  const PEEK = 0.3;
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
   const easeInOut = t => t < .5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2;
   const easeOut = t => 1 - (1 - t) ** 3;
@@ -63,7 +63,7 @@
 
     // ---------- level ----------
     let lv = null, body = null, bodyHoles = null, plates = [], screws = [], radius = 3, zoom = 1;
-    let partDown = [], wasBlocked = [], wasFlat = [];
+    let partDown = [], wasBlocked = [], wasFlat = [], peeking = -1;
     const view = { yaw: 35, pitch: 28 };
     const vel = { yaw: 0, pitch: 0 };
 
@@ -84,29 +84,14 @@
         bodyHoles.setMatrixAt(k, m4.compose(new THREE.Vector3(...s.pos).addScaledVector(new THREE.Vector3(...s.n), .004), q, new THREE.Vector3(1, 1, 1)));
       });
       group.add(bodyHoles);
-      // What's hidden where: the block of each piece sitting over a screw, and plates covering one.
-      const cells = lv.model.cells, ghostVox = new Set(), ghostPlate = new Set();
-      lv.screws.forEach(s => {
-        if (cells[s.cell].cover >= 0) ghostVox.add(cells[s.cell].cover);
-        s.blockers.forEach(b => { if (lv.parts[b].kind === 'plate') ghostPlate.add(b); });
-      });
-      // pieces and plates: one mesh each (they fall separately), with holes where their screws go in.
-      // A piece's see-through blocks are a second mesh, a child of the first, so they fall together.
+      peeking = -1;
+      // pieces and plates: one mesh each (they fall separately), with holes where their screws go in
       plates = lv.parts.map((p, i) => {
-        const chunk = p.kind === 'chunk', seeThru = !chunk && ghostPlate.has(i);
+        const chunk = p.kind === 'chunk';
         const mat = chunk ? new THREE.MeshLambertMaterial({ map: tile, vertexColors: true, transparent: true, opacity: 1 })
-          : new THREE.MeshLambertMaterial({ map: tile, color: PLATE_COLORS[i % PLATE_COLORS.length], transparent: true, opacity: seeThru ? GHOST_PLATE : 1, depthWrite: !seeThru });
-        const vox = chunk ? lv.model.chunks[p.chunk].voxels : [];
-        const mesh = new THREE.Mesh(chunk ? buildChunk(lv.model, p.chunk, vox.filter(j => !ghostVox.has(j))) : new THREE.BoxGeometry(...p.size), mat);
+          : new THREE.MeshLambertMaterial({ map: tile, color: PLATE_COLORS[i % PLATE_COLORS.length], transparent: true, opacity: 1 });
+        const mesh = new THREE.Mesh(chunk ? buildChunk(lv.model, p.chunk) : new THREE.BoxGeometry(...p.size), mat);
         mesh.position.set(...p.center);
-        if (seeThru) mesh.renderOrder = 2;
-        let ghost = null;
-        const gv = vox.filter(j => ghostVox.has(j));
-        if (gv.length) {
-          ghost = new THREE.Mesh(buildChunk(lv.model, p.chunk, gv), new THREE.MeshLambertMaterial({ map: tile, vertexColors: true, transparent: true, opacity: GHOST_BLOCK, depthWrite: false }));
-          ghost.renderOrder = 2;
-          mesh.add(ghost);
-        }
         // which way it falls away: off the face for a plate, out from the middle for a chunk
         const out = chunk ? new THREE.Vector3(...p.center).setY(p.center[1] * .3) : new THREE.Vector3(...p.n);
         if (out.lengthSq() < .01) out.set(0, 1, 0);
@@ -119,7 +104,7 @@
           mesh.add(h);
         });
         group.add(mesh);
-        return { mesh, ghost, alpha: seeThru ? GHOST_PLATE : 1, home: mesh.position.clone(), fall: null, out, chunk };
+        return { mesh, home: mesh.position.clone(), fall: null, out, chunk };
       });
       screws = lv.screws.map(s => ({ base: new THREE.Vector3(...s.pos), n: new THREE.Vector3(...s.n),
         q0: new THREE.Quaternion().setFromUnitVectors(Z, new THREE.Vector3(...s.n)), out: 0, rot: (s.cell * 1.7) % 6.28, flat: 1, glow: 0, shown: 1, col: new THREE.Color(colors[s.c]), c: s.c }));
@@ -157,6 +142,7 @@
     }
 
     function dropPlate(i) {
+      if (i === peeking) peek(-1);
       const pl = plates[i], m = pl.mesh;
       scene.attach(m);   // keep its world position, then fall in world space
       const nW = pl.out.clone().applyQuaternion(group.quaternion);
@@ -176,7 +162,19 @@
       group.add(m);
       m.position.copy(pl.home); m.quaternion.identity(); fade(pl, 1); m.visible = true;
     }
-    function fade(pl, f) { pl.mesh.material.opacity = pl.alpha * f; if (pl.ghost) pl.ghost.material.opacity = GHOST_BLOCK * f; }
+    function fade(pl, f) { pl.mesh.material.opacity = f; }
+    // see through part k while a finger is on it (-1: nothing)
+    function peek(k) {
+      if (k === peeking) return;
+      const set = (i, on) => {
+        const m = plates[i].mesh;
+        m.material.opacity = on ? PEEK : 1; m.material.depthWrite = !on; m.renderOrder = on ? 2 : 0;
+      };
+      if (peeking >= 0 && !partDown[peeking]) set(peeking, false);
+      peeking = k >= 0 && !partDown[k] ? k : -1;
+      if (peeking >= 0) set(peeking, true);
+      kick();
+    }
 
     // ---------- camera & frame loop ----------
     function fit() {
@@ -294,13 +292,16 @@
       return null;
     }
     let curState = null; const state = () => curState;
-    function badTapAt(x, y) {
+    // the piece or plate under a screen point, or -1
+    function partAt(x, y) {
       const r = canvas.getBoundingClientRect();
       ray.setFromCamera(new THREE.Vector2((x - r.left) / r.width * 2 - 1, -((y - r.top) / r.height * 2 - 1)), camera);
       ray.far = Infinity;
       const hit = ray.intersectObjects(occluders(), false)[0];
-      if (!hit) return;
-      const k = plates.findIndex(p => p.mesh === hit.object);
+      return hit ? plates.findIndex(p => p.mesh === hit.object) : -1;
+    }
+    function badTapAt(x, y) {
+      const k = partAt(x, y);
       if (k >= 0) {   // a plate: wiggle it, it's still held down
         const m = plates[k].mesh, home = plates[k].home.clone(), n = plates[k].out;
         animate(300, e => { m.position.copy(home).addScaledVector(n, Math.sin(e * Math.PI * 3) * .06 * (1 - e)); }, () => m.position.copy(home));
@@ -310,8 +311,12 @@
     const onDown = e => {
       pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
       try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
-      if (pts.size === 1) { downAt = { x: e.clientX, y: e.clientY, t: performance.now() }; last = { x: e.clientX, y: e.clientY }; dragging = false; vel.yaw = vel.pitch = 0; }
-      if (pts.size === 2) { const [a, b] = [...pts.values()]; pinch0 = Math.hypot(a.x - b.x, a.y - b.y); zoom0 = zoom; dragging = true; }
+      if (pts.size === 1) {
+        downAt = { x: e.clientX, y: e.clientY, t: performance.now() }; last = { x: e.clientX, y: e.clientY }; dragging = false; vel.yaw = vel.pitch = 0;
+        // a finger on a piece (not on a screw you could take) lets you see through it
+        if (lv && pickAt(e.clientX, e.clientY) === null) peek(partAt(e.clientX, e.clientY));
+      }
+      if (pts.size === 2) { const [a, b] = [...pts.values()]; pinch0 = Math.hypot(a.x - b.x, a.y - b.y); zoom0 = zoom; dragging = true; peek(-1); }
     };
     const onMove = e => {
       if (!pts.has(e.pointerId)) return;
@@ -322,7 +327,7 @@
         return;
       }
       if (!downAt) return;
-      if (!dragging && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) > 9) dragging = true;
+      if (!dragging && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) > 9) { dragging = true; peek(-1); }
       if (dragging) {
         const dx = e.clientX - last.x, dy = e.clientY - last.y;
         vel.yaw = dx * .55; vel.pitch = dy * .45;
@@ -335,6 +340,7 @@
       if (!pts.has(e.pointerId)) return;
       pts.delete(e.pointerId);
       if (pts.size) return;
+      peek(-1);
       const wasDrag = dragging; dragging = false;
       if (wasDrag) { kick(); downAt = null; return; }
       vel.yaw = vel.pitch = 0;
@@ -344,7 +350,7 @@
       }
       downAt = null;
     };
-    const onCancel = e => { pts.delete(e.pointerId); if (!pts.size) { dragging = false; downAt = null; kick(); } };
+    const onCancel = e => { pts.delete(e.pointerId); if (!pts.size) { dragging = false; downAt = null; peek(-1); kick(); } };
     canvas.addEventListener('pointerdown', onDown);
     canvas.addEventListener('pointermove', onMove);
     canvas.addEventListener('pointerup', onUp);
@@ -372,7 +378,7 @@
     function snapshot() { draw(); return canvas.toDataURL('image/png'); }
 
     return {
-      setLevel, lift, hint, destroy, snapshot,
+      setLevel, lift, hint, destroy, snapshot, peek,
       render(S) { curState = S; render(S); },
       // for tests/automation: screen position of screw i, and whether it's tappable from here
       screenPos(i) { draw(); return Object.assign(toPx(worldOf(i)), { tappable: facing(i) >= .12 && visible(i) }); },
@@ -382,32 +388,55 @@
   // ---------- procedural assets ----------
   // The fixed body: voxels in no piece (none since the whole toy comes apart; kept as a fallback).
   const buildBody = model => voxelMesh(model.voxels.filter(v => v.owner < 0), [0, 0, 0], 1);
-  // A piece (or some of its blocks): closed solids, centred on the piece's middle and shrunk a
-  // touch so the seams between pieces show.
-  function buildChunk(model, k, list) {
+  // A piece: closed solids, centred on the piece's middle and shrunk a touch so the seams
+  // between pieces show.
+  function buildChunk(model, k) {
     const ch = model.chunks[k];
-    return voxelMesh(list.map(j => model.voxels[j]), ch.center, .965);
+    return voxelMesh(ch.voxels.map(j => model.voxels[j]), ch.center, .965);
   }
+  // Voxels to one mesh: cubes, and wedges (v.slope = the direction index it slopes down toward).
+  // A face is left out only where a neighbour in the same mesh covers it with a full square.
+  const DIRS = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+  const isFull = (v, d) => !(v.slope >= 0) || d === 3 || d === (v.slope ^ 1);
   function voxelMesh(voxels, center, shrink) {
     const pos = [], nor = [], uv = [], col = [], idx = [];
     const c = new THREE.Color();
-    const solid = new Set(voxels.map(v => v.p.join(',')));
-    const DIRS = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+    const at = new Map(voxels.map(v => [v.p.join(','), v]));
+    // one flat polygon (corners in voxel-local units, -.5….5), wound to face outward along n
+    function poly(v, corners, n) {
+      const e1 = corners[1].map((x, k) => x - corners[0][k]), e2 = corners[2].map((x, k) => x - corners[0][k]);
+      const cr = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+      if (cr[0] * n[0] + cr[1] * n[1] + cr[2] * n[2] < 0) corners = corners.slice().reverse();
+      // texture axes: the two axes the face spreads along most
+      const a = [0, 1, 2].sort((p, q) => Math.abs(n[p]) - Math.abs(n[q]));
+      const base = pos.length / 3;
+      for (const q of corners) {
+        pos.push(...q.map((x, k) => (v.p[k] + x - center[k]) * shrink));
+        nor.push(...n); uv.push(q[a[0]] + .5, q[a[1]] + .5); col.push(c.r, c.g, c.b);
+      }
+      for (let t = 1; t + 1 < corners.length; t++) idx.push(base, base + t, base + t + 1);
+    }
+    const hidden = (v, d) => { const w = at.get(v.p.map((x, k) => x + DIRS[d][k]).join(',')); return !!w && isFull(w, d ^ 1); };
+    const square = d => {   // the four corners of cube face d
+      const n = DIRS[d], a = n.findIndex(x => x), u = (a + 1) % 3, w = (a + 2) % 3, out = [];
+      for (const [su, sw] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) { const q = [0, 0, 0]; q[a] = n[a] * .5; q[u] = su * .5; q[w] = sw * .5; out.push(q); }
+      return out;
+    };
     for (const v of voxels) {
       c.set(BODY_COLORS[v.ch] || '#cccccc');
-      DIRS.forEach(n => {
-        if (solid.has(v.p.map((x, k) => x + n[k]).join(','))) return;
-        // two in-plane axes, ordered so the quad winds outward
-        const a = n.findIndex(x => x), u = [0, 0, 0], w = [0, 0, 0];
-        u[(a + 1) % 3] = 1; w[(a + 2) % 3] = 1;
-        if (n[a] < 0) { const t = u.slice(); u.splice(0, 3, ...w); w.splice(0, 3, ...t); }
-        const base = pos.length / 3;
-        [[-1, -1], [1, -1], [1, 1], [-1, 1]].forEach(([su, sw]) => {
-          pos.push(...v.p.map((x, k) => (x + n[k] * .5 + u[k] * su * .5 + w[k] * sw * .5 - center[k]) * shrink));
-          nor.push(...n); uv.push((su + 1) / 2, (sw + 1) / 2); col.push(c.r, c.g, c.b);
-        });
-        idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
-      });
+      if (!(v.slope >= 0)) { DIRS.forEach((n, d) => { if (!hidden(v, d)) poly(v, square(d), n); }); continue; }
+      // wedge: full bottom and back, a slope from the back top edge to the front bottom edge,
+      // and two triangle sides
+      const s = DIRS[v.slope], sa = s[0] ? 0 : 2, ta = 2 - sa;   // slope axis, side axis
+      const P = (sv, y, tv) => { const q = [0, 0, 0]; q[sa] = sv * .5 * (s[sa] || 1); q[1] = y * .5; q[ta] = tv * .5; return q; };
+      if (!hidden(v, 3)) poly(v, square(3), DIRS[3]);
+      if (!hidden(v, v.slope ^ 1)) poly(v, square(v.slope ^ 1), DIRS[v.slope ^ 1]);
+      const k = Math.SQRT1_2, sn = [s[0] * k, k, s[2] * k];
+      poly(v, [P(-1, 1, -1), P(-1, 1, 1), P(1, -1, 1), P(1, -1, -1)], sn);
+      for (const tv of [-1, 1]) {
+        const d = DIRS.findIndex(n => n[ta] === tv && !n[1] && !n[sa]);
+        if (!at.has(v.p.map((x, i) => x + DIRS[d][i]).join(','))) poly(v, [P(-1, -1, tv), P(1, -1, tv), P(-1, 1, tv)], DIRS[d]);
+      }
     }
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));

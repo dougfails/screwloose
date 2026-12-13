@@ -24,6 +24,9 @@ const M3 = (() => {
   // Where pieces touch, the one ranked higher covers the other's face: body pieces by lowest y
   // (then size), and hand-made chunks above all body pieces (they are attachments).
   // Colours: see BODY_COLORS in models3d.js (same letters, either case).
+  // slope: { letter: 'x' | 'z' | 'xz' }: voxels of that letter with nothing on top and exactly one
+  // open side along those axes become wedges sloping down toward that side (roofs, cones).
+  // build(rng, want): makes the layers per level instead (the pile of boxes).
   const MODELS = [
     { name: 'Crate', layers: [['www', 'www', 'www'], ['www', 'www', 'www'], ['www', 'www', 'www']] },
     { name: 'Cottage', layers: [
@@ -31,7 +34,7 @@ const M3 = (() => {
       ['ccccc', 'ccccc', 'ccccc', 'ccccc', '..N..'],
       ['RRRRR', 'RRRRR', 'RRRRR', 'RRRRR', '.....'],
       ['...Q.', 'RRRRR', 'RRRRR', '.....', '.....'],
-      ['...Q.', '.....', '.....', '.....', '.....']] },
+      ['...Q.', '.....', '.....', '.....', '.....']], slope: { R: 'z' } },
     { name: 'Duck', layers: [
       ['.....', '.yyy.', '.yyy.', '.yyy.', '.....'],
       ['.....', 'EyyyE', 'EyyyE', 'EyyyE', '.....'],
@@ -47,7 +50,7 @@ const M3 = (() => {
       ['.....', '.ccc.', '.ccc.', '.ccc.', '.....'],
       ['.....', '.ccc.', '.ccc.', '.ccc.', '.....'],
       ['RRRRR', 'RRRRR', 'RRRRR', 'RRRRR', 'RRRRR'],
-      ['.....', '.RRR.', '.RRR.', '.RRR.', '.....']] },
+      ['.....', '.RRR.', '.RRR.', '.RRR.', '.....']], slope: { R: 'xz' } },
     { name: 'Robot', layers: [
       ['.s..s.', '.s..s.'],
       ['.ssss.', '.ssss.'],
@@ -63,15 +66,78 @@ const M3 = (() => {
       ['.....', '.eee.', '.eee.', '.eee.', '..I..'],
       ['.....', '.eee.', '.eee.', '.eee.', '.....'],
       ['.....', '.RRR.', '.RRR.', '.RRR.', '.....'],
-      ['.....', '.....', '..R..', '.....', '.....']] },
+      ['.....', '.....', '..R..', '.....', '.....']], slope: { R: 'xz' } },
     { name: 'Castle', layers: [
       ['sssss', 'sssss', 'sssss', 'sssss', 'sssss', '..N..'],
       ['sssss', 'sssss', 'sssss', 'sssss', 'sssss', '.....'],
       ['sssss', 'sssss', 'sssss', 'sssss', 'sssss', '.....'],
       ['Q...Q', '.sss.', '.sss.', '.sss.', 'Q...Q', '.....'],
       ['.....', '.VVV.', '.VVV.', '.VVV.', '.....', '.....'],
-      ['.....', '.....', '..V..', '.....', '.....', '.....']] },
+      ['.....', '.....', '..V..', '.....', '.....', '.....']], slope: { V: 'xz' } },
+    // new since the first eight (they only turn up from level 9)
+    { name: 'Teddy', layers: [
+      ['.......', '.nnnnn.', '.nnnnn.', '.nnnnn.', '.NN.NN.', '.NN.NN.'],
+      ['.......', '.nnnnn.', '.nnnnn.', '.nnnnn.', '.NN.NN.', '.NN.NN.'],
+      ['.......', '.nnnnn.', 'NnnnnnN', 'NnnnnnN', '.......', '.......'],
+      ['.......', '.nnnnn.', 'NnnnnnN', 'NnnnnnN', '.......', '.......'],
+      ['.......', '.nnnnn.', '.nnnnn.', '.nnnnn.', '..CCC..', '.......'],
+      ['.......', '.nnnnn.', '.nnnnn.', '.nnnnn.', '..CKC..', '.......'],
+      ['.......', '.nnnnn.', '.nnnnn.', '.nnnnn.', '..K.K..', '.......'],
+      ['.......', '.......', '.N...N.', '.......', '.......', '.......']] },
+    { name: 'Headphones', layers: [
+      ['BBE...EBB', 'BBE...EBB', 'BBE...EBB'],
+      ['BBE...EBB', 'BBE...EBB', 'BBE...EBB'],
+      ['BBE...EBB', 'BBE...EBB', 'BBE...EBB'],
+      ['.........', '.k.....k.', '.........'],
+      ['.........', '.k.....k.', '.........'],
+      ['.........', '.k.....k.', '.........'],
+      ['.........', '.kkkkkkk.', '.........'],
+      ['.........', '..SSSSS..', '.........']] },
+    { name: 'Pine', layers: [
+      ['.....', '.....', '..n..', '.....', '.....'],
+      ['.....', '.....', '..n..', '.....', '.....'],
+      ['ggggg', 'ggggg', 'ggggg', 'ggggg', 'ggggg'],
+      ['.....', '.ggg.', '.ggg.', '.ggg.', '.....'],
+      ['.....', '.ggg.', '.ggg.', '.ggg.', '.....'],
+      ['.....', '.....', '..g..', '.....', '.....'],
+      ['.....', '.....', '..Y..', '.....', '.....']], slope: { g: 'xz' } },
+    // A pile of boxes, different every level: boxes dropped onto a small floor, each its own
+    // piece. Boxes in a pile only rest on what's under them (loose).
+    { name: 'Boxes', loose: true, build: pileOfBoxes },
   ];
+  function pileOfBoxes(rng, want) {
+    const X = 5, Z = 4, H = 5, LET = 'WAOYBGRTVFCI';
+    const grid = new Map(), hm = new Array(X * Z).fill(0), n = Math.max(3, Math.min(14, want));
+    let boxes = 0;
+    for (let t = 0; boxes < n && t < 300; t++) {
+      const sx = pick([1, 2, 2, 3], rng), sz = pick([1, 2, 2, 3], rng), sy = pick([1, 1, 2], rng);
+      // the lowest of a few random spots, so it spreads out into a pile rather than a tower
+      let x0 = 0, z0 = 0, base = Infinity;
+      for (let k = 0; k < 3; k++) {
+        const x1 = Math.floor(rng() * (X - sx + 1)), z1 = Math.floor(rng() * (Z - sz + 1));
+        let b = 0;
+        for (let x = x1; x < x1 + sx; x++) for (let z = z1; z < z1 + sz; z++) b = Math.max(b, hm[x * Z + z]);
+        if (b < base) { base = b; x0 = x1; z0 = z1; }
+      }
+      if (base + sy > H) continue;
+      const box = [];
+      for (let x = x0; x < x0 + sx; x++) for (let z = z0; z < z0 + sz; z++) for (let y = base; y < base + sy; y++) box.push([x, y, z]);
+      // a colour no touching box has, so touching boxes stay separate pieces
+      const near = new Set();
+      for (const p of box) for (const d of DIRS) { const c = grid.get([p[0] + d[0], p[1] + d[1], p[2] + d[2]].join(',')); if (c) near.add(c); }
+      const ch = pick([...LET].filter(c => !near.has(c)), rng);
+      for (const p of box) grid.set(p.join(','), ch);
+      for (let x = x0; x < x0 + sx; x++) for (let z = z0; z < z0 + sz; z++) hm[x * Z + z] = base + sy;
+      boxes++;
+    }
+    const layers = [];
+    for (let y = 0; y < H; y++) {
+      const rows = [];
+      for (let z = 0; z < Z; z++) { let r = ''; for (let x = 0; x < X; x++) r += grid.get([x, y, z].join(',')) || '.'; rows.push(r); }
+      if (rows.some(r => /[^.]/.test(r))) layers.push(rows);
+    }
+    return layers;
+  }
   const DIRS = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
   const AXES = [[1, 2], [1, 2], [0, 2], [0, 2], [0, 1], [0, 1]];   // the in-plane (u,v) axes per dir
 
@@ -129,9 +195,19 @@ const M3 = (() => {
   // at least one). rng: seeded, so a level always cuts the same way.
   function buildModel(def, want = 4, rng = mulberry32(1)) {
     const raw = [];
-    def.layers.forEach((rows, y) => rows.forEach((row, z) => [...row].forEach((ch, x) => { if (ch !== '.') raw.push({ p: [x, y, z], ch }); })));
+    (def.build ? def.build(rng, want) : def.layers).forEach((rows, y) => rows.forEach((row, z) => [...row].forEach((ch, x) => { if (ch !== '.') raw.push({ p: [x, y, z], ch }); })));
     const at = new Map(raw.map((v, i) => [v.p.join(','), i]));
     const nb = (i, n) => at.get(raw[i].p.map((c, a) => c + n[a]).join(','));
+    // wedges: slope = the DIRS index it slopes down toward, or -1 for a cube
+    raw.forEach((v, i) => {
+      v.slope = -1;
+      const axes = def.slope && def.slope[v.ch];
+      if (!axes || nb(i, DIRS[2]) !== undefined) return;
+      const open = [0, 1, 4, 5].filter(d => axes.includes(d < 2 ? 'x' : 'z') && nb(i, DIRS[d]) === undefined);
+      if (open.length === 1) v.slope = open[0];
+    });
+    // is voxel i's face toward DIRS[d] a full square? (a wedge's are its bottom and back)
+    const full = (i, d) => raw[i].slope < 0 || d === 3 || d === (raw[i].slope ^ 1);
     // hand-made chunks: connected voxels of the same uppercase letter
     const hand = raw.map(() => -1), handList = [];
     raw.forEach((v, i) => {
@@ -172,6 +248,13 @@ const M3 = (() => {
     raw.forEach((v, i) => DIRS.forEach((n, d) => {
       const q = nb(i, n);
       const o = owner[i];
+      if (v.slope >= 0 && d === 2) {   // a wedge's slope: one cell, facing up and out (no plates on it)
+        const sd = DIRS[v.slope], k = Math.SQRT1_2;
+        cells.push({ id: cells.length, d: 6, n: [sd[0] * k, k, sd[2] * k], owner: o, coveredBy: [], cover: -1, key: '', u: 0, v: 0, center: v.p.map((c, a) => c - mid[a]) });
+        return;
+      }
+      if (!full(i, d)) return;                          // part of the slope, or a triangle side
+      if (q !== undefined && !full(q, d ^ 1)) return;   // half hidden by a neighbour's triangle side: no screw here
       let coveredBy = [], cover = -1;
       if (q !== undefined) {
         if (owner[q] === o || rank[owner[q]] <= rank[o]) return;   // inside, or resting on something lower
@@ -183,14 +266,14 @@ const M3 = (() => {
       cells.push(cell);
       if (!coveredBy.length) { if (!plane.has(cell.key)) plane.set(cell.key, new Map()); plane.get(cell.key).set(cell.u + ',' + cell.v, id); }
     }));
-    const voxels = raw.map((v, i) => ({ p: v.p.map((c, k) => c - mid[k]), ch: v.ch.toLowerCase(), owner: owner[i] }));
+    const voxels = raw.map((v, i) => ({ p: v.p.map((c, k) => c - mid[k]), ch: v.ch.toLowerCase(), owner: owner[i], slope: v.slope }));
     chunks.forEach(c => { c.center = [0, 1, 2].map(a => c.voxels.reduce((t, j) => t + voxels[j].p[a], 0) / c.voxels.length); });
     const radius = Math.max(...voxels.map(v => Math.hypot(...v.p))) + 0.9;
-    return { name: def.name, voxels, chunks, cells, plane, radius };
+    return { name: def.name, voxels, chunks, cells, plane, radius, loose: !!def.loose };
   }
   // A covered face whose cover rests on it: something sitting on top of it, or a hand-made
   // chunk attached to it. The piece underneath gets a screw there, so it can't fall first.
-  const holds = (model, c) => c.coveredBy.length > 0 && (c.d === 2 || !model.chunks[c.coveredBy[0]].body);
+  const holds = (model, c) => c.coveredBy.length > 0 && (c.d === 2 || !model.loose && !model.chunks[c.coveredBy[0]].body);
   // pieces resting on piece k
   const restsOn = (model, k) => [...new Set(model.cells.filter(c => c.owner === k && holds(model, c)).map(c => c.coveredBy[0]))];
 
@@ -274,6 +357,7 @@ const M3 = (() => {
       // minNeed: what even perfect play can't go below (checked with the solver).
       // Every 5th level is a breather, one notch easier.
       target: Math.max(1, (L < 3 ? 1 : L < 5 ? 2 : L < 10 ? 3 : L < 20 ? 4 : 5) - (L % 5 === 0 ? 1 : 0)),
+      get cap() { return Math.min(BASE_TRAY, this.target + 2); },   // ...and at most this (early levels stay gentle)
       minNeed: Math.max(0, (L < 4 ? 0 : L < 10 ? 1 : 2) - (L % 5 === 0 ? 1 : 0)),
       window: Math.min(14, 3 + L),   // how far colours get shuffled away from box order
       dig: Math.min(.9, .3 + L * .04),
@@ -460,10 +544,10 @@ const M3 = (() => {
       const seq = []; for (const c of queue) for (let k = 0; k < BOX_SIZE; k++) seq.push(c);
       const col = new Array(n); const apply = () => order.forEach((i, k) => { col[i] = seq[k]; });
       apply();
-      // Local search toward the band [target, BASE_TRAY] for a sensible player (greedyNeed):
+      // Local search toward the band [target, cap] for a sensible player (greedyNeed):
       // hard enough, but finishable with the base tray without perfect play. A swap is kept
       // only if the witness still fits the tray and the level doesn't move away from the band.
-      const off = g => g < P.target ? P.target - g : g > BASE_TRAY ? g - BASE_TRAY : 0;
+      const off = g => g < P.target ? P.target - g : g > P.cap ? g - P.cap : 0;
       let g = greedyNeed(parts, screws, queue, col);
       for (let sw = 0; sw < n * 6 && !(off(g) === 0 && sw >= n * 2); sw++) {
         const i = Math.floor(rng() * n), j = Math.min(n - 1, i + 1 + Math.floor(rng() * P.window));
@@ -484,7 +568,7 @@ const M3 = (() => {
   }
 
   // GEN: bump when generate() changes, so a saved half-played level from an older version is restarted.
-  const GEN = 2;
+  const GEN = 3;
   return { GEN, BOX_SIZE, ACTIVE_BOXES, BASE_TRAY, NUM_COLORS, T, MODELS, levelParams, buildModel, holds, restsOn, generate, startState, clone,
     available, availableList, fallen, target, place, settle, step, won, movesLeft, solve, witnessNeed, greedyNeed };
 })();
