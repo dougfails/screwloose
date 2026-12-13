@@ -7,7 +7,8 @@
 //   hint(i)   turn the model to show screw i and pulse it      destroy()   free the GPU context
 //   snapshot()  dev aid: draw now, return a PNG data URL
 //
-// Kept light for iPhone: body is one merged mesh of only the visible faces, all screws are two
+// Kept light for iPhone: each piece is one merged mesh of only its outside faces (plus one for its
+// see-through blocks), all screws are two
 // instanced draw calls, textures are drawn in code, no shadows, DPR capped at 2, and frames are
 // only drawn while something moves (dragging, falling plates, unscrewing).
 (function () {
@@ -19,6 +20,9 @@
   const BODY_COLORS = { w: '#d9a066', c: '#f3e7d3', r: '#d65a4a', y: '#ffd23f', o: '#ff8c1a', b: '#5b8def', g: '#4fbf7a',
     s: '#b7c0cc', a: '#f0b54a', e: '#f4f6fa', k: '#3b3f47', n: '#8a5a3b', q: '#b5523b', i: '#9fd8f0', t: '#3fb8af', v: '#8e6cc8', f: '#e0614f' };
   const PLATE_COLORS = ['#eef2f7', '#a8dcd1', '#f6c89f', '#c9b8e8', '#bfe3a6'];
+  // See-through: the blocks (and plates) with a screw underneath are drawn faded, so you can
+  // see what's hidden and its colour. They're drawn last (renderOrder) without writing depth.
+  const GHOST_BLOCK = 0.36, GHOST_PLATE = 0.5;
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
   const easeInOut = t => t < .5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2;
   const easeOut = t => 1 - (1 - t) ** 3;
@@ -59,7 +63,7 @@
 
     // ---------- level ----------
     let lv = null, body = null, bodyHoles = null, plates = [], screws = [], radius = 3, zoom = 1;
-    let partDown = [], wasBlocked = [];
+    let partDown = [], wasBlocked = [], wasFlat = [];
     const view = { yaw: 35, pitch: 28 };
     const vel = { yaw: 0, pitch: 0 };
 
@@ -80,13 +84,29 @@
         bodyHoles.setMatrixAt(k, m4.compose(new THREE.Vector3(...s.pos).addScaledVector(new THREE.Vector3(...s.n), .004), q, new THREE.Vector3(1, 1, 1)));
       });
       group.add(bodyHoles);
-      // chunks and plates: one mesh each (they fall separately), with holes where their screws go in
+      // What's hidden where: the block of each piece sitting over a screw, and plates covering one.
+      const cells = lv.model.cells, ghostVox = new Set(), ghostPlate = new Set();
+      lv.screws.forEach(s => {
+        if (cells[s.cell].cover >= 0) ghostVox.add(cells[s.cell].cover);
+        s.blockers.forEach(b => { if (lv.parts[b].kind === 'plate') ghostPlate.add(b); });
+      });
+      // pieces and plates: one mesh each (they fall separately), with holes where their screws go in.
+      // A piece's see-through blocks are a second mesh, a child of the first, so they fall together.
       plates = lv.parts.map((p, i) => {
-        const chunk = p.kind === 'chunk';
+        const chunk = p.kind === 'chunk', seeThru = !chunk && ghostPlate.has(i);
         const mat = chunk ? new THREE.MeshLambertMaterial({ map: tile, vertexColors: true, transparent: true, opacity: 1 })
-          : new THREE.MeshLambertMaterial({ map: tile, color: PLATE_COLORS[i % PLATE_COLORS.length], transparent: true, opacity: 1 });
-        const mesh = new THREE.Mesh(chunk ? buildChunk(lv.model, p.chunk) : new THREE.BoxGeometry(...p.size), mat);
+          : new THREE.MeshLambertMaterial({ map: tile, color: PLATE_COLORS[i % PLATE_COLORS.length], transparent: true, opacity: seeThru ? GHOST_PLATE : 1, depthWrite: !seeThru });
+        const vox = chunk ? lv.model.chunks[p.chunk].voxels : [];
+        const mesh = new THREE.Mesh(chunk ? buildChunk(lv.model, p.chunk, vox.filter(j => !ghostVox.has(j))) : new THREE.BoxGeometry(...p.size), mat);
         mesh.position.set(...p.center);
+        if (seeThru) mesh.renderOrder = 2;
+        let ghost = null;
+        const gv = vox.filter(j => ghostVox.has(j));
+        if (gv.length) {
+          ghost = new THREE.Mesh(buildChunk(lv.model, p.chunk, gv), new THREE.MeshLambertMaterial({ map: tile, vertexColors: true, transparent: true, opacity: GHOST_BLOCK, depthWrite: false }));
+          ghost.renderOrder = 2;
+          mesh.add(ghost);
+        }
         // which way it falls away: off the face for a plate, out from the middle for a chunk
         const out = chunk ? new THREE.Vector3(...p.center).setY(p.center[1] * .3) : new THREE.Vector3(...p.n);
         if (out.lengthSq() < .01) out.set(0, 1, 0);
@@ -99,12 +119,13 @@
           mesh.add(h);
         });
         group.add(mesh);
-        return { mesh, home: mesh.position.clone(), fall: null, out, chunk };
+        return { mesh, ghost, alpha: seeThru ? GHOST_PLATE : 1, home: mesh.position.clone(), fall: null, out, chunk };
       });
       screws = lv.screws.map(s => ({ base: new THREE.Vector3(...s.pos), n: new THREE.Vector3(...s.n),
         q0: new THREE.Quaternion().setFromUnitVectors(Z, new THREE.Vector3(...s.n)), out: 0, rot: (s.cell * 1.7) % 6.28, flat: 1, glow: 0, shown: 1, col: new THREE.Color(colors[s.c]), c: s.c }));
       partDown = lv.parts.map(() => false);
       wasBlocked = lv.screws.map(() => null);
+      wasFlat = lv.screws.map(() => false);
       radius = lv.model.radius;
       view.yaw = 35; view.pitch = 28; zoom = 1;
       fit(); kick();
@@ -123,12 +144,14 @@
         const sc = screws[i];
         sc.shown = S.gone[i] ? 0 : 1;
         if (!S.gone[i]) { sc.out = 0; sc.glow = 0; }
-        const blocked = s.blockers.some(p => !lv.parts[p].screws.every(j => S.gone[j]));
+        const held = s.blockers.filter(p => !lv.parts[p].screws.every(j => S.gone[j]));
+        const blocked = held.length > 0, flat = held.some(p => lv.parts[p].kind === 'plate');
         if (wasBlocked[i] === true && !blocked && !S.gone[i]) {
-          // revealed: pop up out of the plate's shadow
-          animate(260, e => { sc.flat = .3 + .7 * easeOutBack(e); sc.out = .25 * (1 - e); });
-        } else sc.flat = blocked ? .3 : 1;   // squashed so it stays hidden under the plate
-        wasBlocked[i] = blocked;
+          // revealed: pop up (out of the plate's shadow, if it was under one)
+          const f0 = wasFlat[i] ? .3 : 1;
+          animate(260, e => { sc.flat = f0 + (1 - f0) * easeOutBack(e); sc.out = .25 * (1 - e); });
+        } else sc.flat = flat ? .3 : 1;   // squashed under a plate so it doesn't poke through
+        wasBlocked[i] = blocked; wasFlat[i] = flat;
       });
       kick();
     }
@@ -144,15 +167,16 @@
         const t = e * .9;
         m.position.set(p0.x + v.x * t, p0.y + v.y * t - 9 * t * t, p0.z + v.z * t);
         m.quaternion.copy(q0).premultiply(spin.setFromAxisAngle(axis, e * (pl.chunk ? 2.5 : 5)));
-        m.material.opacity = e < .6 ? 1 : 1 - (e - .6) / .4;
+        fade(pl, e < .6 ? 1 : 1 - (e - .6) / .4);
       }, () => { m.visible = false; pl.fall = null; });
     }
     function restorePlate(i) {
       const pl = plates[i], m = pl.mesh;
       if (pl.fall) { anims.splice(anims.indexOf(pl.fall), 1); pl.fall = null; }
       group.add(m);
-      m.position.copy(pl.home); m.quaternion.identity(); m.material.opacity = 1; m.visible = true;
+      m.position.copy(pl.home); m.quaternion.identity(); fade(pl, 1); m.visible = true;
     }
+    function fade(pl, f) { pl.mesh.material.opacity = pl.alpha * f; if (pl.ghost) pl.ghost.material.opacity = GHOST_BLOCK * f; }
 
     // ---------- camera & frame loop ----------
     function fit() {
@@ -356,13 +380,13 @@
   };
 
   // ---------- procedural assets ----------
-  // The body: one quad per voxel face not touching another body voxel (faces under chunks are
-  // included, so they're there once the chunk falls). Coloured per voxel; UVs for the tile texture.
+  // The fixed body: voxels in no piece (none since the whole toy comes apart; kept as a fallback).
   const buildBody = model => voxelMesh(model.voxels.filter(v => v.owner < 0), [0, 0, 0], 1);
-  // A chunk: a closed solid, centred on its own middle and shrunk a touch so the seam shows.
-  function buildChunk(model, k) {
+  // A piece (or some of its blocks): closed solids, centred on the piece's middle and shrunk a
+  // touch so the seams between pieces show.
+  function buildChunk(model, k, list) {
     const ch = model.chunks[k];
-    return voxelMesh(ch.voxels.map(j => model.voxels[j]), ch.center, .965);
+    return voxelMesh(list.map(j => model.voxels[j]), ch.center, .965);
   }
   function voxelMesh(voxels, center, shrink) {
     const pos = [], nor = [], uv = [], col = [], idx = [];

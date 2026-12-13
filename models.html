@@ -156,7 +156,7 @@ let settings={sound:true,glyphs:false,silentSound:true};
 let done='';   // finished levels ('0'/'1' per level, see levels.js)
 
 const screwHTML=(c,cls='')=>`<div class="screw ${cls}" style="--c:${COLORS[c]}"><span class="g">${GLYPHS[c]}</span></div>`;
-function save(){try{localStorage.setItem(STORE,JSON.stringify({level,seed,state:S,hist:hist.slice(-60),settings,done}));}catch(e){}}
+function save(){try{localStorage.setItem(STORE,JSON.stringify({level,seed,gen:M3.GEN,state:S,hist:hist.slice(-60),settings,done}));}catch(e){}}
 function load(){try{return JSON.parse(localStorage.getItem(STORE));}catch(e){return null;}}
 
 function layout(){
@@ -168,7 +168,7 @@ function render(enter=[]){
   $('#level').textContent='Level '+level;
   const left=S.gone.length-S.gone.reduce((a,b)=>a+b,0);
   $('#model').textContent=LV.model.name+' · '+left+' screw'+(left===1?'':'s')+' left';
-  $('#tip').textContent=level<=2?'Tap a screw to unscrew it. Drag to turn the model, pinch to zoom. Pieces fall off when their last screw is out.':'';
+  $('#tip').textContent=level<=2?'Tap a screw to unscrew it. Drag to turn, pinch to zoom. Pieces fall off when their last screw is out — faded blocks show the screws hidden under them.':'';
   boxesEl.innerHTML=S.boxes.map((b,i)=>{
     if(!b) return '<div class="box empty"></div>';
     let h=''; for(let k=0;k<BOX_SIZE;k++) h+=`<div class="hole">${k<b.n?screwHTML(b.c):''}</div>`;
@@ -243,7 +243,7 @@ function afterPlace(){
 }
 function finishMove(){
   busy=false;save();
-  if(M3.won(S)) setTimeout(showWin,350);
+  if(M3.won(S)) setTimeout(showWin,900);   // let the last piece fall first
   else if(!M3.movesLeft(LV,S)) setTimeout(showStuck,350);
 }
 // Level L is always the same puzzle (levelSeed); pass a seed only for a shuffled alternative.
@@ -343,9 +343,10 @@ document.addEventListener('gesturestart',e=>e.preventDefault());
   if(m){settings={...settings,...(sv&&sv.settings||{})};done=(sv&&sv.done)||'';applySettings();startLevel(+m[1],m[2]?+m[2]:undefined);}
   else if(sv&&sv.state){
     settings={...settings,...(sv.settings||{})};applySettings();
-    hist=sv.hist||[];
+    const same=sv.gen===M3.GEN;   // a level saved by an older generator is laid out differently: restart it
+    hist=same&&sv.hist||[];
     done=sv.done??(sv.level>1?'1'.repeat(sv.level-1):'');   // saves from before level tracking
-    startLevel(sv.level,sv.seed,sv.state);
+    startLevel(sv.level,sv.seed,same?sv.state:null);
     if(M3.won(S)) startLevel(level+1); else if(!M3.movesLeft(LV,S)) setTimeout(showStuck,300);
   } else {applySettings();startLevel(1);}
 })();

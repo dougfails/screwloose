@@ -10,7 +10,7 @@ PLAY ON IPHONE (recommended)
   Updates arrive the second time the app is opened while online.
 
 SINGLE FILES (no server needed)
-  standalone/screw-loose-3d.html       (798 KB)  3D model puzzles
+  standalone/screw-loose-3d.html       (805 KB)  3D model puzzles
   standalone/screw-loose-classic.html  (100 KB)  classic pin puzzles
   Open in any app that runs JavaScript in local HTML files. Safari itself can't open local
   files, and the Files app preview usually won't run them. Progress is saved per app.

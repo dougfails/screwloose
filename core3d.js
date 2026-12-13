@@ -2,8 +2,10 @@
 // Pure rules, generator and solver for 3D "model" levels. No DOM, no THREE: tests/core3d.test.mjs
 // evaluates this file in Node. Classic script: defines the global M3.
 //
-// A level is a voxel model: the body (never moves), chunks (solid pieces screwed onto it, which
-// fall off whole) and thin plates lying on its faces. Screws sit on a face cell at a layer:
+// A level is a voxel model cut into pieces (chunks) and thin plates lying on their faces. The
+// body (lowercase voxels) is split into blocky pieces per level; uppercase voxels are hand-made
+// pieces (roof, wheel, beak). Every piece is screwed on and falls off whole, so by the last
+// screw the whole toy has come apart. Screws sit on a face cell at a layer:
 // layer 0 is straight into the body or a chunk, layer L holds the plate at layer L. A plate
 // covering a cell blocks every lower screw there; a chunk blocks every screw on the faces it
 // rests on. A part falls when all of its own screws are out. Taken-out screws use the same box/tray rules as the pin game.
@@ -17,9 +19,10 @@ const M3 = (() => {
 
   // ---------- models: original blocky toys ----------
   // Layers go bottom (y=0) up; rows go back (z=0) to front; characters go left to right.
-  // lowercase = the body (never moves). UPPERCASE = a chunk: a solid piece screwed onto the body
-  // that falls off whole. Touching voxels with the same uppercase letter are one chunk.
-  // Where chunks touch, the higher one (by lowest y, then size) rests on the lower one.
+  // lowercase = the body, cut into blocky pieces for each level (splitBody). UPPERCASE = a
+  // hand-made chunk: touching voxels with the same uppercase letter are one piece.
+  // Where pieces touch, the one ranked higher covers the other's face: body pieces by lowest y
+  // (then size), and hand-made chunks above all body pieces (they are attachments).
   // Colours: see BODY_COLORS in models3d.js (same letters, either case).
   const MODELS = [
     { name: 'Crate', layers: [['www', 'www', 'www'], ['www', 'www', 'www'], ['www', 'www', 'www']] },
@@ -72,51 +75,128 @@ const M3 = (() => {
   const DIRS = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
   const AXES = [[1, 2], [1, 2], [0, 2], [0, 2], [0, 1], [0, 1]];   // the in-plane (u,v) axes per dir
 
-  function buildModel(def) {
+  // Split the body (lowercase voxels) into about `want` connected pieces, one letter each.
+  // Seeds are spread out (farthest point first), then the smallest piece grows first, taking
+  // the free neighbour nearest its seed: compact, similar-sized blocks.
+  function splitBody(raw, at, want, rng) {
+    const nb = (i, n) => at.get(raw[i].p.map((c, a) => c + n[a]).join(','));
+    const region = raw.map(() => -1), regions = [];
+    raw.forEach((v, i) => {
+      if (v.ch !== v.ch.toLowerCase() || region[i] >= 0) return;
+      const r = regions.length, list = [i]; region[i] = r;
+      for (let h = 0; h < list.length; h++) for (const n of DIRS) {
+        const q = nb(list[h], n);
+        if (q !== undefined && region[q] < 0 && raw[q].ch === v.ch) { region[q] = r; list.push(q); }
+      }
+      regions.push(list);
+    });
+    const total = regions.reduce((t, l) => t + l.length, 0);
+    const dist = (a, b) => { const d = [0, 1, 2].map(k => Math.abs(raw[a].p[k] - raw[b].p[k])); return Math.max(...d) + .3 * (d[0] + d[1] + d[2]); };
+    const piece = raw.map(() => -1), pieces = [];
+    for (const list of regions) {
+      const k = Math.max(1, Math.min(Math.round(want * list.length / total), Math.floor(list.length / 2)));
+      const seeds = [pick(list, rng)];
+      while (seeds.length < k) {
+        let best = -1, bd = -1;
+        for (const j of list) {
+          if (seeds.includes(j)) continue;
+          const d = Math.min(...seeds.map(t => dist(j, t))) + rng() * .5;
+          if (d > bd) { bd = d; best = j; }
+        }
+        seeds.push(best);
+      }
+      const mine = seeds.map(t => { piece[t] = pieces.length; pieces.push([t]); return pieces.length - 1; });
+      for (let left = list.length - k; left > 0; left--) {
+        mine.sort((a, b) => pieces[a].length - pieces[b].length || a - b);
+        let grown = false;
+        for (const pc of mine) {
+          let best = -1, bd = Infinity;
+          for (const j of pieces[pc]) for (const n of DIRS) {
+            const q = nb(j, n);
+            if (q === undefined || piece[q] >= 0 || region[q] !== region[j]) continue;
+            const d = dist(q, pieces[pc][0]) + rng() * .4;
+            if (d < bd) { bd = d; best = q; }
+          }
+          if (best >= 0) { piece[best] = pc; pieces[pc].push(best); grown = true; break; }
+        }
+        if (!grown) break;
+      }
+    }
+    return piece;
+  }
+
+  // want: about how many pieces in all (hand-made chunks count; the body is cut into the rest,
+  // at least one). rng: seeded, so a level always cuts the same way.
+  function buildModel(def, want = 4, rng = mulberry32(1)) {
     const raw = [];
     def.layers.forEach((rows, y) => rows.forEach((row, z) => [...row].forEach((ch, x) => { if (ch !== '.') raw.push({ p: [x, y, z], ch }); })));
     const at = new Map(raw.map((v, i) => [v.p.join(','), i]));
-    // chunks: connected components of the same uppercase letter
-    const owner = raw.map(() => -1), chunks = [];
+    const nb = (i, n) => at.get(raw[i].p.map((c, a) => c + n[a]).join(','));
+    // hand-made chunks: connected voxels of the same uppercase letter
+    const hand = raw.map(() => -1), handList = [];
     raw.forEach((v, i) => {
-      if (v.ch === v.ch.toLowerCase() || owner[i] >= 0) return;
-      const k = chunks.length, list = [], stack = [i]; owner[i] = k;
+      if (v.ch === v.ch.toLowerCase() || hand[i] >= 0) return;
+      const k = handList.length, list = [], stack = [i]; hand[i] = k;
       while (stack.length) {
         const j = stack.pop(); list.push(j);
-        for (const n of DIRS) { const q = at.get(raw[j].p.map((c, a) => c + n[a]).join(',')); if (q !== undefined && owner[q] < 0 && raw[q].ch === v.ch) { owner[q] = k; stack.push(q); } }
+        for (const n of DIRS) { const q = nb(j, n); if (q !== undefined && hand[q] < 0 && raw[q].ch === v.ch) { hand[q] = k; stack.push(q); } }
       }
-      chunks.push({ voxels: list, ch: v.ch.toLowerCase(), minY: Math.min(...list.map(j => raw[j].p[1])) });
+      handList.push(list);
     });
-    // rank: who rests on whom. The body is lowest (-1); chunks by lowest y, then bigger first.
-    const order = chunks.map((c, k) => k).sort((a, b) => chunks[a].minY - chunks[b].minY || chunks[b].voxels.length - chunks[a].voxels.length || a - b);
-    order.forEach((k, r) => { chunks[k].rank = r; });
-    const rankOf = o => o < 0 ? -1 : chunks[o].rank;
+    // pieces: the body's pieces first, then the hand-made chunks
+    const owner = splitBody(raw, at, Math.max(1, want - handList.length), rng), chunks = [];
+    raw.forEach((v, i) => { if (owner[i] >= 0) (chunks[owner[i]] ||= { voxels: [], body: true }).voxels.push(i); });
+    handList.forEach(list => { list.forEach(j => { owner[j] = chunks.length; }); chunks.push({ voxels: list, body: false }); });
+    // rank: who covers whom. Body pieces by lowest y, then bigger first; hand-made chunks above them.
+    // A piece whose every face touches a lower-ranked piece would have nowhere for a screw:
+    // merge it into a neighbouring body piece and rank again.
+    let rank;
+    for (;;) {
+      chunks.forEach(c => { c.minY = Math.min(...c.voxels.map(j => raw[j].p[1])); });
+      const order = chunks.map((c, k) => k).sort((a, b) => chunks[a].body !== chunks[b].body ? (chunks[a].body ? -1 : 1)
+        : chunks[a].minY - chunks[b].minY || chunks[b].voxels.length - chunks[a].voxels.length || a - b);
+      rank = []; order.forEach((k, r) => { rank[k] = r; });
+      const stuck = chunks.findIndex((c, k) => c.body && !c.voxels.some(j => DIRS.some(n => { const q = nb(j, n); return q === undefined || rank[owner[q]] > rank[k]; })));
+      if (stuck < 0) break;
+      let into = -1;
+      for (const j of chunks[stuck].voxels) for (const n of DIRS) { const q = nb(j, n); if (q !== undefined && owner[q] !== stuck && chunks[owner[q]].body && raw[q].ch === raw[j].ch) into = owner[q]; }
+      if (into < 0) break;
+      chunks[into].voxels.push(...chunks[stuck].voxels);
+      chunks.splice(stuck, 1);
+      for (let i = 0; i < raw.length; i++) { if (owner[i] === stuck) owner[i] = into; if (owner[i] > stuck) owner[i]--; }
+    }
+    chunks.forEach((c, k) => { c.rank = rank[k]; c.ch = raw[c.voxels[0]].ch.toLowerCase(); });
     const lo = [0, 1, 2].map(a => Math.min(...raw.map(v => v.p[a]))), hi = [0, 1, 2].map(a => Math.max(...raw.map(v => v.p[a])));
     const mid = lo.map((l, a) => (l + hi[a]) / 2);
-    const cells = [], plane = new Map();   // plane key -> Map("u,v" -> cell id), body cells only
+    const cells = [], plane = new Map();   // plane key -> Map("u,v" -> cell id), uncovered cells only
     raw.forEach((v, i) => DIRS.forEach((n, d) => {
-      const q = at.get(v.p.map((c, a) => c + n[a]).join(','));
-      const o = owner[i], qo = q === undefined ? undefined : owner[q];
-      let coveredBy = [];
+      const q = nb(i, n);
+      const o = owner[i];
+      let coveredBy = [], cover = -1;
       if (q !== undefined) {
-        if (qo === o || rankOf(qo) <= rankOf(o)) return;   // inside, or resting on something lower
-        coveredBy = [qo];                                   // a higher chunk sits on this face
+        if (owner[q] === o || rank[owner[q]] <= rank[o]) return;   // inside, or resting on something lower
+        coveredBy = [owner[q]]; cover = q;                         // a higher piece sits on this face
       }
       const a = n.findIndex(c => c), [ua, va] = AXES[d];
       const id = cells.length;
-      const cell = { id, d, n, owner: o, coveredBy, key: d + ':' + v.p[a], u: v.p[ua], v: v.p[va], center: v.p.map((c, k) => c - mid[k] + n[k] * .5) };
+      const cell = { id, d, n, owner: o, coveredBy, cover, key: d + ':' + v.p[a], u: v.p[ua], v: v.p[va], center: v.p.map((c, k) => c - mid[k] + n[k] * .5) };
       cells.push(cell);
-      if (o < 0 && !coveredBy.length) { if (!plane.has(cell.key)) plane.set(cell.key, new Map()); plane.get(cell.key).set(cell.u + ',' + cell.v, id); }
+      if (!coveredBy.length) { if (!plane.has(cell.key)) plane.set(cell.key, new Map()); plane.get(cell.key).set(cell.u + ',' + cell.v, id); }
     }));
     const voxels = raw.map((v, i) => ({ p: v.p.map((c, k) => c - mid[k]), ch: v.ch.toLowerCase(), owner: owner[i] }));
-    chunks.forEach(c => { c.center = [0, 1, 2].map(a => c.voxels.reduce((s, j) => s + voxels[j].p[a], 0) / c.voxels.length); });
+    chunks.forEach(c => { c.center = [0, 1, 2].map(a => c.voxels.reduce((t, j) => t + voxels[j].p[a], 0) / c.voxels.length); });
     const radius = Math.max(...voxels.map(v => Math.hypot(...v.p))) + 0.9;
     return { name: def.name, voxels, chunks, cells, plane, radius };
   }
+  // A covered face whose cover rests on it: something sitting on top of it, or a hand-made
+  // chunk attached to it. The piece underneath gets a screw there, so it can't fall first.
+  const holds = (model, c) => c.coveredBy.length > 0 && (c.d === 2 || !model.chunks[c.coveredBy[0]].body);
+  // pieces resting on piece k
+  const restsOn = (model, k) => [...new Set(model.cells.filter(c => c.owner === k && holds(model, c)).map(c => c.coveredBy[0]))];
 
   // ---------- state ----------
   // Level (static, never changes): { model, parts, screws:[{cell,layer,part,c,blockers,pos,n}], queue, witness }
-  //   parts: chunks first {kind:'chunk',chunk,center,ch}, then plates {kind:'plate',cells,layer,center,size,n}
+  //   parts: pieces first {kind:'chunk',chunk,center,ch,body}, then plates {kind:'plate',cells,layer,center,size,n}
   // State: { gone:[0|1 per screw], boxes:[{c,n}|null], queue, qi, tray:[c], trayCap }
   function clone(s) { return { gone: s.gone.slice(), boxes: s.boxes.map(b => b ? { c: b.c, n: b.n } : null), queue: s.queue, qi: s.qi, tray: s.tray.slice(), trayCap: s.trayCap }; }
   function startState(lv) {
@@ -183,9 +263,11 @@ const M3 = (() => {
 
   // The first levels walk through every model once; after that the seed picks one.
   function levelParams(L, seed = 0) {
+    const screws = Math.min(54, 9 + 3 * Math.floor((L - 1) * .8));
     return {
       model: L <= MODELS.length ? MODELS[L - 1] : MODELS[1 + (seed >>> 0) % (MODELS.length - 1)],
-      screws: Math.min(54, 9 + 3 * Math.floor((L - 1) * .8)),
+      screws,
+      pieces: Math.max(2, Math.min(14, Math.round(screws / 4))),   // pieces in all, hand-made chunks included
       plates: Math.min(14, 1 + Math.floor(L / 2)),
       colors: Math.min(3 + Math.floor((L - 1) / 3), NUM_COLORS),
       // Difficulty, in tray slots. target: what a sensible player (greedyNeed) should need.
@@ -209,37 +291,39 @@ const M3 = (() => {
     const hasScrew = new Array(cells.length).fill(false);  // at most one screw per cell (screws go through plates)
     const coverBy = cells.map(c => c.coveredBy.slice());  // parts covering each cell (chunks from the model, plates added below)
     const screwAt = new Array(cells.length).fill(-1);
-    const parts = chunks.map((c, k) => ({ kind: 'chunk', chunk: k, layer: 0, screws: [], cells: [], center: c.center, ch: c.ch }));
+    const parts = chunks.map((c, k) => ({ kind: 'chunk', chunk: k, layer: 0, screws: [], cells: [], center: c.center, ch: c.ch, body: c.body }));
     const screws = [];
     const addScrew = (c, layer, part) => { hasScrew[c] = true; screwAt[c] = screws.length; if (part >= 0) parts[part].screws.push(screws.length); screws.push({ cell: c, layer, part }); };
 
-    // Chunk screws: 1 for a single block, 2 for small chunks, 3 for big ones. If another chunk
-    // rests on this one, one screw goes under it, so the top piece always comes off first.
+    // Each piece's own screws: 1 for a small body piece, 2 for a big one; hand-made chunks get
+    // 1 for a single block, 2 small, 3 big. If a piece rests on this one, one screw goes under it,
+    // so the top piece always comes off first.
     chunks.forEach((ch, k) => {
       const own = cells.filter(c => c.owner === k);
-      const want = ch.voxels.length === 1 ? 1 : ch.voxels.length < 6 ? 2 : 3;
-      const above = [...new Set(own.flatMap(c => c.coveredBy))];
-      for (const b of above) { const c = pick(own.filter(c => c.coveredBy.includes(b) && !hasScrew[c.id]), rng); if (c) addScrew(c.id, 0, k); }
+      const want = ch.body ? (ch.voxels.length > 5 ? 2 : 1) : ch.voxels.length === 1 ? 1 : ch.voxels.length < 6 ? 2 : 3;
+      for (const b of restsOn(model, k)) { const c = pick(own.filter(c => holds(model, c) && c.coveredBy[0] === b && !hasScrew[c.id]), rng); if (c) addScrew(c.id, 0, k); }
       const open = shuffle(own.filter(c => !c.coveredBy.length && !hasScrew[c.id]), rng);
       while (parts[k].screws.length < want && open.length) addScrew(open.pop().id, 0, k);
+      if (!parts[k].screws.length) { const c = pick(own.filter(c => !hasScrew[c.id]), rng); if (c) addScrew(c.id, 0, k); }
     });
+    if (parts.some(p => !p.screws.length)) return null;
     const chunkScrews = screws.length;
-    const bodyCells = cells.filter(c => c.owner < 0);
-    const maxScrews = Math.floor((bodyCells.length * .7 + chunkScrews) / 3) * 3;
-    const S = Math.max(Math.ceil((chunkScrews + 3) / 3) * 3, Math.min(P.screws, maxScrews));
+    const maxScrews = Math.floor(Math.min(cells.length * .7 + chunkScrews, cells.length) / 3) * 3;
+    const S = Math.max(Math.ceil(chunkScrews / 3) * 3, Math.min(P.screws, maxScrews));
 
-    const free = shuffle(bodyCells.map(c => c.id), rng);
-    const underChunks = shuffle(bodyCells.filter(c => c.coveredBy.length).map(c => c.id), rng);
+    // More screws straight into the pieces, wherever there's room (some hidden under other pieces)
+    const free = shuffle(cells.map(c => c.id), rng);
+    const underChunks = shuffle(cells.filter(c => c.coveredBy.length).map(c => c.id), rng);
     const addBody = (preferHidden) => {
       const src = preferHidden && underChunks.length ? underChunks : free;
-      while (src.length) { const c = src.pop(); if (!hasScrew[c]) { addScrew(c, 0, -1); return true; } }
+      while (src.length) { const c = src.pop(); if (!hasScrew[c]) { addScrew(c, 0, cells[c].owner); return true; } }
       return src !== free ? addBody(false) : false;
     };
     // Some body screws go in first, so plates and chunks have something to hide.
     const early = Math.floor((S - chunkScrews - 2 * P.plates) * P.early);
     for (let k = 0; k < early; k++) addBody(rng() < .35);
 
-    // A plate candidate: a w×h rectangle of open body cells on one face, screwed at two opposite corners.
+    // A plate candidate: a w×h rectangle of open cells on one face plane, screwed at two opposite corners.
     function candidate() {
       const keys = [...plane.keys()], key = pick(keys, rng), m = plane.get(key);
       const a = cells[pick([...m.values()], rng)], [w, h] = pick(PLATE_SIZES, rng);
@@ -255,16 +339,26 @@ const M3 = (() => {
       // so the lower one can't fall away first.
       const under = [...new Set(rect.flatMap(c => coverBy[c]))].filter(p => parts[p].kind === 'plate');
       if (under.some(p => !rect.some(c => screwAt[c] >= 0 && screws[screwAt[c]].part === p))) return null;
+      // Likewise every piece it lies on needs a screw under it, so the piece can't drop away
+      // first. Where one is missing, add it (on a free cell of that piece under the plate).
+      const add = [];
+      for (const k of new Set(rect.map(c => cells[c].owner))) {
+        if (rect.some(c => screwAt[c] >= 0 && screws[screwAt[c]].part === k)) continue;
+        const c = rect.find(c => cells[c].owner === k && !hasScrew[c] && !sc.includes(c) && !add.includes(c));
+        if (c === undefined) return null;
+        add.push(c);
+      }
       const covers = rect.filter(c => hasScrew[c]).length;
-      return { a, w, h, rect, layer, sc, covers };
+      return { a, w, h, rect, layer, sc, covers, add };
     }
     let plates = 0;
     for (let tries = 0; plates < P.plates && tries < 300 && screws.length + 2 <= S - 3; tries++) {
       // best of a few candidates: prefer plates that cover screws (that is the puzzle)
       let best = null;
       for (let k = 0; k < 6; k++) { const c = candidate(); if (c && (!best || c.covers + rng() * .5 > best.covers)) best = c; }
-      if (!best) continue;
+      if (!best || screws.length + 2 + best.add.length > S - 3) continue;
       const { a, w, h, rect, layer, sc } = best;
+      for (const c of best.add) addScrew(c, 0, cells[c].owner);
       const pid = parts.length;
       const us = rect.map(c => cells[c].u), vs = rect.map(c => cells[c].v);
       const ax = a.n.findIndex(x => x), [ua, va] = AXES[a.d];
@@ -333,7 +427,7 @@ const M3 = (() => {
   // Build a level. Always solvable with BASE_TRAY: colours are dealt along a real removal order
   // whose tray use never exceeds BASE_TRAY. The solver then checks it isn't too easy.
   function generate(L, seed) {
-    const rng = mulberry32(seed), P = levelParams(L, seed), model = buildModel(P.model);
+    const rng = mulberry32(seed), P = levelParams(L, seed), model = buildModel(P.model, P.pieces, rng);
     let best = null;
     for (let attempt = 0; attempt < 40; attempt++) {
       const lay = layout(model, P, rng); if (!lay) continue;
@@ -389,6 +483,8 @@ const M3 = (() => {
     return best || generate(1, seed + 1);
   }
 
-  return { BOX_SIZE, ACTIVE_BOXES, BASE_TRAY, NUM_COLORS, T, MODELS, levelParams, buildModel, generate, startState, clone,
+  // GEN: bump when generate() changes, so a saved half-played level from an older version is restarted.
+  const GEN = 2;
+  return { GEN, BOX_SIZE, ACTIVE_BOXES, BASE_TRAY, NUM_COLORS, T, MODELS, levelParams, buildModel, holds, restsOn, generate, startState, clone,
     available, availableList, fallen, target, place, settle, step, won, movesLeft, solve, witnessNeed, greedyNeed };
 })();
